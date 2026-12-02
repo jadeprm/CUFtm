@@ -341,6 +341,8 @@ globalThis.fetch = async (url, init) => {
 
 // LINE, stubbed: real credentials so the signature code runs for real, but
 // every call to api.line.me is caught below and recorded instead of sent.
+// The register has a real default sheet now; off until its own section turns it on.
+process.env.DOC_SHEET_ID = 'off';
 process.env.LINE_CHANNEL_SECRET = 'test_channel_secret_0123456789';
 process.env.SITE_URL = process.env.SITE_URL || 'https://fair.test';
 process.env.LINE_CHANNEL_ACCESS_TOKEN = 'test_access_token';
