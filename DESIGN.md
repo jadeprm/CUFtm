@@ -5,13 +5,21 @@ updated: 2026-12-02
 
 # Design
 
-The committee's office, drawn as a modern working tool. Plain paper surfaces ruled with hairlines, one Chula pink, a plum-ink folder rail for navigation, and four details borrowed from university paperwork: the folder tab, the memo header, the running number and the rubber stamp. Everything else is a standard, well-made web control.
+The committee's office, drawn as a modern working tool. Plain paper surfaces ruled with hairlines, a plum-ink folder rail for navigation, a fair's worth of colour led by Chula pink, and four details borrowed from university paperwork: the folder tab, the memo header, the running number and the rubber stamp. Everything else is a standard, well-made web control.
 
 Mode: **Operate** for the app, **Read** for the guide, privacy and terms. The world provides type, palette, density and the four signature details. It never changes the layout model, the navigation model or the controls.
 
 ## Colour
 
-Strategy: restrained surfaces, with a committed shell. The rail carries the brand at page scale and the work area stays paper.
+Strategy: **the fair** (revised 2026-12-02b at the committee's request: "more colourful than before"). Paper stays the ground, and colour does the wayfinding and carries the event's festive voice.
+
+- **One hue per page** (`--page`): home pink, work sky `#2f86f0`, schedule violet `#8b5cf6`, docs orange `#f2742b`, shelf and requests green `#17a673`, mail teal `#0ea5a4`, reports red `#e5484d`, announce gold `#f5a524`, control and admin indigo `#5b5bd6`. The hue is used in four places: the 3px ribbon under the top bar, the square before the page title, card heads, and empty states. As text it is mixed 62% toward `--ink` (`--pg-tx`), and as an icon 82% (`--pg-ic`), so one rule works in both themes.
+- **The greeting** on home is a full gradient band: berry `#a81f58`, then pink, then coral, then gold, with a gold glow top-right, a violet glow below, two soft white discs, and white text. The guide's opening band uses the same gradient.
+- **Cards** each wear the colour of their subject (`--cc`): today orange, deadlines sky, spaces teal, done green, and so on. The head is a full-width wash with a gradient icon tile.
+- **The four counts** are separate tiles, each tinted in its own colour, with a gradient icon tile and the number in that colour.
+- **The rail** is a plum-to-aubergine gradient. Every page icon sits on a 28px tile of its own hue, and the current page's tile is the full gradient.
+- **People** cycle through six gradient avatars. Status pills are tinted chips with the dot. The primary button is a berry-to-pink gradient.
+- **No gradient text** and no side stripes, still.
 
 | Token | Light | Dark | Job |
 |---|---|---|---|

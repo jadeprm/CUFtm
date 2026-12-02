@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-02a';
+window.STRINGS_EN_VERSION = '2026-12-02b';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {

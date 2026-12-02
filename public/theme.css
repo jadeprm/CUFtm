@@ -2419,3 +2419,301 @@ a.ctl-tile:hover { box-shadow: none; transform: none; background: var(--surface-
   .page-head.mail-head { flex-direction: column; align-items: stretch; }
   .mail-back { display: inline-flex; }
 }
+
+/* ==========================================================================
+   2026-12b: งานแฟร์ — colour comes back, louder than before.
+
+   The office stays (the rail, the memo header, the stamp, the mono numbers);
+   colour returns as wayfinding and as the fair's own voice. Every page owns
+   a hue (--page) and spends it on the top bar, its card heads and its empty
+   states. The home greeting is a full gradient band. People, statuses, the
+   four counts and the rail icons each get their own colour.
+   Last in the file, so it wins over the office layer above.
+   ========================================================================== */
+
+/* ---- the fair palette, one hue per page ---------------------------------- */
+:root {
+  --f-pink: #e0457b; --f-berry: #b5245f; --f-coral: #f0604d; --f-orange: #f2742b;
+  --f-gold: #f5a524; --f-green: #17a673; --f-teal: #0ea5a4; --f-sky: #2f86f0;
+  --f-indigo: #5b5bd6; --f-violet: #8b5cf6; --f-red: #e5484d;
+}
+:root, body[data-page] { --page: var(--f-pink); }
+body[data-page="work"]     { --page: var(--f-sky); }
+body[data-page="schedule"], body[data-page="calendar"] { --page: var(--f-violet); }
+body[data-page="docs"]     { --page: var(--f-orange); }
+body[data-page="shelf"], body[data-page="requests"] { --page: var(--f-green); }
+body[data-page="mail"], body[data-page="space"], body[data-page="links"] { --page: var(--f-teal); }
+body[data-page="reports"]  { --page: var(--f-red); }
+body[data-page="announce"] { --page: var(--f-gold); }
+body[data-page="control"], body[data-page="admin"] { --page: var(--f-indigo); }
+body[data-page="account"]  { --page: var(--f-violet); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) body[data-page] { --page: var(--f-pink); }
+  :root:not([data-theme="light"]) body[data-page="work"] { --page: var(--f-sky); }
+  :root:not([data-theme="light"]) body[data-page="schedule"], :root:not([data-theme="light"]) body[data-page="calendar"],
+  :root:not([data-theme="light"]) body[data-page="account"] { --page: var(--f-violet); }
+  :root:not([data-theme="light"]) body[data-page="docs"] { --page: var(--f-orange); }
+  :root:not([data-theme="light"]) body[data-page="shelf"], :root:not([data-theme="light"]) body[data-page="requests"] { --page: var(--f-green); }
+  :root:not([data-theme="light"]) body[data-page="mail"], :root:not([data-theme="light"]) body[data-page="space"],
+  :root:not([data-theme="light"]) body[data-page="links"] { --page: var(--f-teal); }
+  :root:not([data-theme="light"]) body[data-page="reports"] { --page: var(--f-red); }
+  :root:not([data-theme="light"]) body[data-page="announce"] { --page: var(--f-gold); }
+  :root:not([data-theme="light"]) body[data-page="control"], :root:not([data-theme="light"]) body[data-page="admin"] { --page: var(--f-indigo); }
+}
+/* The hue as an icon (3:1) and as text (4.5:1): mixed toward the ink, so the
+   same rule lightens it in the dark theme and deepens it in the light one. */
+body { --pg-ic: color-mix(in srgb, var(--page) 82%, var(--ink)); --pg-tx: color-mix(in srgb, var(--page) 62%, var(--ink)); }
+.card, .kpi, .hello { --pg-ic: color-mix(in srgb, var(--cc, var(--page)) 82%, var(--ink)); }
+
+/* ---- the rail: plum into aubergine, each page's icon in its own hue ------ */
+.sidebar { background: linear-gradient(185deg, #45122b 0%, #33121f 38%, #261236 100%); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sidebar { background: linear-gradient(185deg, #2a0d1b 0%, #1c0f15 45%, #170d22 100%); }
+}
+:root[data-theme="dark"] .sidebar { background: linear-gradient(185deg, #2a0d1b 0%, #1c0f15 45%, #170d22 100%); }
+#tabs a[data-page="home"]     { --nh: #ff7aa8; }
+#tabs a[data-page="work"]     { --nh: #74b4ff; }
+#tabs a[data-page="schedule"] { --nh: #bea2ff; }
+#tabs a[data-page="docs"]     { --nh: #ffa86b; }
+#tabs a[data-page="shelf"]    { --nh: #5fdcab; }
+#tabs a[data-page="mail"]     { --nh: #5edbd5; }
+#tabs a[data-page="reports"]  { --nh: #ff8d92; }
+#tabs a[data-page="announce"] { --nh: #ffd166; }
+#tabs a[data-page="requests"] { --nh: #8fe3b4; }
+#tabs a[data-page="control"]  { --nh: #aeb0ff; }
+#tabs a[data-page="admin"]    { --nh: #c9b5ff; }
+#tabs a[data-page="more"]     { --nh: #ff7aa8; }
+.sidebar nav.tabs a .ti, .sidebar nav.tabs a .ti * { color: var(--nh, var(--sb-faint)); }
+.sidebar nav.tabs a:hover { background: color-mix(in srgb, var(--nh, #fff) 14%, transparent); }
+.sidebar nav.tabs a.on .ti, .sidebar nav.tabs a.on .ti * { color: var(--pg-ic); }
+.sidebar nav.tabs a.on { box-shadow: inset 3px 0 0 -0px transparent; }
+.sb-head .sb-mark { box-shadow: 0 0 0 2px rgba(255,255,255,.12), 0 6px 16px -6px #e0457b; }
+/* The phone tab bar wears the page hue on the tab you are on. */
+@media (max-width: 720px) {
+  #app-view > nav.tabs a .ti { color: color-mix(in srgb, var(--nh, var(--ink-faint)) 70%, var(--ink)); }
+  #app-view > nav.tabs a.on, #app-view > nav.tabs a.on .ti { color: var(--pg-tx); }
+  #app-view > nav.tabs a.on .ti-wrap, #app-view > nav.tabs a.on::before { background: color-mix(in srgb, var(--page) 16%, var(--surface)); }
+}
+
+/* ---- the top bar: a ribbon in the page's hue, running into the next ------ */
+.topbar { border-bottom: 0; }
+.topbar::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -3px; height: 3px; pointer-events: none;
+  background: linear-gradient(90deg, var(--page), color-mix(in srgb, var(--page) 55%, var(--f-gold)) 55%, var(--f-pink));
+}
+.topbar .bar-title { display: inline-flex; align-items: center; gap: 9px; }
+.topbar .bar-title::before {
+  content: ""; width: 10px; height: 10px; border-radius: 3px; flex: none;
+  background: linear-gradient(135deg, var(--page), color-mix(in srgb, var(--page) 50%, var(--f-gold)));
+}
+
+/* ---- home: the greeting on a full gradient band --------------------------- */
+.hello, .hello:hover {
+  position: relative; overflow: hidden; isolation: isolate;
+  padding: 26px 28px; margin: 4px 0 20px; border: 0; border-radius: 12px;
+  color: #fff;
+  background:
+    radial-gradient(120% 140% at 100% 0%, rgba(255, 209, 102, .85) 0%, rgba(255, 209, 102, 0) 45%),
+    radial-gradient(90% 120% at 70% 120%, rgba(139, 92, 246, .55) 0%, rgba(139, 92, 246, 0) 55%),
+    linear-gradient(115deg, #a81f58 0%, #c8306f 30%, #e0457b 55%, #f0604d 80%, #f5a524 100%);
+  box-shadow: 0 18px 40px -22px rgba(200, 48, 111, .75);
+}
+.hello::before, .hello::after { content: ""; position: absolute; border-radius: 50%; pointer-events: none; z-index: -1; }
+.hello::before { width: 300px; height: 300px; right: -60px; top: -150px; background: rgba(255, 255, 255, .13); }
+.hello::after  { width: 200px; height: 200px; right: 210px; bottom: -130px; background: rgba(255, 255, 255, .09); }
+.hello-tx h2 { color: #fff; font-size: 30px; text-shadow: 0 1px 2px rgba(80, 10, 40, .25); }
+.hello-tx p { color: #fff; opacity: 1; font-weight: 500; text-shadow: 0 1px 2px rgba(80, 10, 40, .3); }
+.hello .seg { background: rgba(255, 255, 255, .2); border: 0; padding: 3px; }
+.hello .seg button { color: #fff; font-weight: 600; }
+.hello .seg button:hover { background: rgba(255, 255, 255, .16); }
+.hello .seg button.on { background: #fff; color: #a81f58; box-shadow: 0 4px 12px -6px rgba(80, 10, 40, .6) !important; }
+.hello :focus-visible { outline-color: #fff; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .hello {
+    background:
+      radial-gradient(120% 140% at 100% 0%, rgba(245, 165, 36, .6) 0%, rgba(245, 165, 36, 0) 45%),
+      radial-gradient(90% 120% at 70% 120%, rgba(139, 92, 246, .5) 0%, rgba(139, 92, 246, 0) 55%),
+      linear-gradient(115deg, #6e1338 0%, #951f52 35%, #b8326a 60%, #c4473f 85%, #c47d14 100%);
+    box-shadow: none;
+  }
+}
+:root[data-theme="dark"] .hello {
+  background:
+    radial-gradient(120% 140% at 100% 0%, rgba(245, 165, 36, .6) 0%, rgba(245, 165, 36, 0) 45%),
+    radial-gradient(90% 120% at 70% 120%, rgba(139, 92, 246, .5) 0%, rgba(139, 92, 246, 0) 55%),
+    linear-gradient(115deg, #6e1338 0%, #951f52 35%, #b8326a 60%, #c4473f 85%, #c47d14 100%);
+  box-shadow: none;
+}
+@media (max-width: 720px) {
+  .hello, .hello:hover { padding: 18px 16px; margin: 2px 0 14px; border-radius: 10px; }
+  .hello-tx h2 { font-size: 22px; }
+  .hello::after { display: none; }
+}
+
+/* ---- cards: each wears the colour of what it is about --------------------- */
+.card { --cc: var(--page); border-color: color-mix(in srgb, var(--cc) 20%, var(--line)); }
+.card > .card-head:first-child {
+  margin: -16px -18px 14px; padding: 12px 18px; border-radius: 6px 6px 0 0;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--cc) 13%, var(--surface)), color-mix(in srgb, var(--cc) 3%, var(--surface)) 70%);
+  border-bottom: 1px solid color-mix(in srgb, var(--cc) 18%, var(--line));
+}
+@media (max-width: 720px) { .card > .card-head:first-child { margin: -14px -14px 12px; padding: 11px 14px; } }
+.hc-today  { --cc: var(--f-orange); }
+.hc-next   { --cc: var(--f-sky); }
+.hc-spaces { --cc: var(--f-teal); }
+.hc-week   { --cc: var(--f-violet); }
+.hc-trend  { --cc: var(--f-pink); }
+.hc-status { --cc: var(--f-indigo); }
+.hc-ontime { --cc: var(--f-green); }
+.hc-days   { --cc: var(--f-gold); }
+.hc-badges { --cc: var(--f-green); }
+.hc-team   { --cc: var(--f-violet); }
+.hc-start  { --cc: var(--f-pink); }
+.card-head .ic, .hc-today .card-head .ic, .hc-next .card-head .ic, .hc-badges .card-head .ic,
+.hc-team .card-head .ic, .hc-spaces .card-head .ic {
+  width: 28px !important; height: 28px !important; border-radius: 7px; display: grid; place-items: center; flex: none;
+  background: linear-gradient(135deg, var(--cc, var(--page)), color-mix(in srgb, var(--cc, var(--page)) 55%, var(--f-gold))) !important;
+  box-shadow: 0 4px 10px -5px var(--cc, var(--page));
+}
+.card-head .ic svg, .hc-today .card-head .ic svg, .hc-next .card-head .ic svg, .hc-badges .card-head .ic svg,
+.hc-team .card-head .ic svg, .hc-spaces .card-head .ic svg { color: #fff !important; width: 16px; height: 16px; }
+.card-head h3 { color: color-mix(in srgb, var(--cc, var(--page)) 30%, var(--ink)); }
+.card-link, :root[data-theme="dark"] .card-link { color: color-mix(in srgb, var(--cc, var(--page)) 62%, var(--ink)); font-weight: 600; }
+.card-link:hover { background: color-mix(in srgb, var(--cc, var(--page)) 12%, var(--surface)); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .card-link { color: color-mix(in srgb, var(--cc, var(--page)) 62%, var(--ink)); }
+}
+
+/* Today's timetable: each kind of entry in its own colour, on a light wash. */
+.today-item { --k: var(--st, var(--f-pink)); border-radius: 6px; border-bottom: 0; margin-bottom: 6px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--k) 10%, var(--surface)), var(--surface) 80%); }
+.today-item[data-st="todo"], .today-item:not([data-st]) { --k: var(--f-pink); }
+.today-item.k-meeting { --k: var(--f-indigo); }
+.today-item.k-event { --k: var(--f-teal); }
+.today-item:hover { background: color-mix(in srgb, var(--k) 14%, var(--surface)); }
+.today-item .ti-bar { background: var(--k) !important; width: 10px !important; height: 10px !important; box-shadow: 0 0 0 3px color-mix(in srgb, var(--k) 22%, transparent); }
+.next-list li:hover { background: color-mix(in srgb, var(--f-sky) 7%, var(--surface)); }
+
+/* ---- the four counts, each a tile of its own colour ---------------------- */
+.kpis { gap: 12px !important; border: 0; background: none; overflow: visible; }
+.kpi, .kpi:hover {
+  border: 1px solid color-mix(in srgb, var(--k) 28%, var(--line)) !important; border-radius: 10px !important;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--k) 16%, var(--surface)), color-mix(in srgb, var(--k) 4%, var(--surface)));
+  padding: 14px 16px;
+}
+.kpi:last-child { border-right: 1px solid color-mix(in srgb, var(--k) 28%, var(--line)) !important; }
+button.kpi:hover { background: linear-gradient(135deg, color-mix(in srgb, var(--k) 24%, var(--surface)), color-mix(in srgb, var(--k) 8%, var(--surface))); transform: translateY(-1px); }
+.kpi[aria-expanded="true"], .kpi.on { background: linear-gradient(135deg, color-mix(in srgb, var(--k) 30%, var(--surface)), color-mix(in srgb, var(--k) 12%, var(--surface))); border-color: var(--k) !important; }
+.kpi-ic, .kpi[aria-expanded="true"] .kpi-ic, .kpi.on .kpi-ic {
+  width: 40px !important; height: 40px !important; border-radius: 10px;
+  background: linear-gradient(135deg, var(--k), color-mix(in srgb, var(--k) 55%, #fff)) !important; color: #fff !important;
+  box-shadow: 0 6px 14px -7px var(--k);
+}
+.kpi-ic .ic svg { width: 20px; height: 20px; }
+.kpi-n { color: color-mix(in srgb, var(--k) 60%, var(--ink)) !important; font-weight: 600; }
+.kpi-l { color: color-mix(in srgb, var(--k) 30%, var(--ink)); }
+.kpi-panel { border-color: color-mix(in srgb, var(--k) 40%, var(--line)); }
+@media (max-width: 720px) {
+  .kpis { gap: 8px !important; }
+  .kpi, .kpi:nth-child(-n+2) { border-bottom: 1px solid color-mix(in srgb, var(--k) 28%, var(--line)) !important; }
+  .kpi:nth-child(2) { border-right: 1px solid color-mix(in srgb, var(--k) 28%, var(--line)) !important; }
+  .kpi-ic { width: 34px !important; height: 34px !important; }
+}
+
+/* ---- people, in a ring of colours ---------------------------------------- */
+.avatar { background: linear-gradient(135deg, #f472a0, #c8306f); color: #fff; }
+.stack .avatar, .lr-who .avatar { background: linear-gradient(135deg, #f472a0, #c8306f) !important; color: #fff !important; }
+.stack .avatar:nth-child(6n+2), .lr-who .avatar:nth-child(6n+2) { background: linear-gradient(135deg, #74b4ff, #2a6fd6) !important; }
+.stack .avatar:nth-child(6n+3), .lr-who .avatar:nth-child(6n+3) { background: linear-gradient(135deg, #4fd1a0, #12865a) !important; }
+.stack .avatar:nth-child(6n+4), .lr-who .avatar:nth-child(6n+4) { background: linear-gradient(135deg, #ffb347, #d9750f) !important; }
+.stack .avatar:nth-child(6n+5), .lr-who .avatar:nth-child(6n+5) { background: linear-gradient(135deg, #b99bff, #6f45c0) !important; }
+.stack .avatar:nth-child(6n+6), .lr-who .avatar:nth-child(6n+6) { background: linear-gradient(135deg, #5edbd5, #0b8784) !important; }
+.topbar .avatar, #me-btn .avatar { background: linear-gradient(135deg, #f5a524, #e0457b 55%, #8b5cf6); color: #fff; }
+.avatar img { background: var(--surface); }
+
+/* ---- status: the dot and the word, on a chip of its own colour ----------- */
+.st-pill, .st-pill[data-st] {
+  background: color-mix(in srgb, var(--st, var(--st-todo)) 14%, var(--surface));
+  color: color-mix(in srgb, var(--st, var(--st-todo)) 62%, var(--ink));
+  padding: 2px 10px 2px 8px; border-radius: 999px;
+}
+.lg-head, .lg-head:hover { background: linear-gradient(90deg, color-mix(in srgb, var(--st, var(--st-todo)) 16%, var(--surface)), var(--surface-2) 70%); }
+.lg-head .st-pill { background: none; padding-left: 0; color: color-mix(in srgb, var(--st, var(--st-todo)) 55%, var(--ink)); }
+.vb-status, .view-band .st-pill { color: color-mix(in srgb, var(--st, var(--ink)) 45%, var(--ink)) !important; }
+.kb-col[data-status] { background: linear-gradient(180deg, color-mix(in srgb, var(--st) 10%, var(--surface-2)), var(--surface-2) 140px); border-color: color-mix(in srgb, var(--st) 22%, var(--line)); }
+.kb-col[data-status] .kb-head { background: color-mix(in srgb, var(--st) 16%, var(--surface)); color: color-mix(in srgb, var(--st) 55%, var(--ink)); }
+
+/* ---- controls ------------------------------------------------------------ */
+.btn.primary, .btn.grad {
+  background: linear-gradient(135deg, #b5245f, #d23a78 60%, #e0507f); border-color: transparent; color: #fff;
+}
+.btn.primary:hover, .btn.grad:hover { background: linear-gradient(135deg, #9c1e52, #be2f6b 60%, #d0406f); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .btn.primary, :root:not([data-theme="light"]) .btn.grad { color: #fff; }
+}
+:root[data-theme="dark"] .btn.primary, :root[data-theme="dark"] .btn.grad { color: #fff; }
+.fab:not([hidden]) { background: linear-gradient(135deg, #c8306f, #f0604d) !important; color: #fff; }
+.seg button.on { background: color-mix(in srgb, var(--page) 16%, var(--surface)); color: var(--pg-tx); box-shadow: 0 0 0 1px color-mix(in srgb, var(--page) 35%, var(--line)) !important; }
+.seg button.on .n { color: var(--pg-tx); }
+.role-tabs button.on, .ph-roles button.on, :root[data-theme="dark"] .role-tabs button.on { color: var(--pg-tx); border-bottom-color: var(--page); }
+.work-filter.on, :root[data-theme="dark"] .work-filter.on { border-color: var(--page); color: var(--pg-tx); background: color-mix(in srgb, var(--page) 13%, var(--surface)); }
+.ph-chips button.on, :root[data-theme="dark"] .ph-chips button.on { background: var(--pg-tx); border-color: var(--pg-tx); color: var(--surface); }
+input:focus, select:focus, textarea:focus, .work-find input.search:focus {
+  border-color: var(--page); box-shadow: 0 0 0 3px color-mix(in srgb, var(--page) 20%, transparent);
+}
+* { scrollbar-color: color-mix(in srgb, var(--page) 45%, transparent) transparent; }
+::selection { background: color-mix(in srgb, var(--page) 28%, transparent); }
+
+/* Nothing here yet still looks like part of the page. */
+.muted-line, .today-empty {
+  background: color-mix(in srgb, var(--cc, var(--page)) 7%, var(--surface)) !important;
+  border: 1px dashed color-mix(in srgb, var(--cc, var(--page)) 38%, var(--line)) !important;
+  color: color-mix(in srgb, var(--cc, var(--page)) 35%, var(--ink-soft));
+}
+
+/* Tables: a tinted head in the page's hue. */
+.users-table thead th, .ctl-table th { background: color-mix(in srgb, var(--page) 10%, var(--surface-2)); color: var(--pg-tx); }
+
+/* Documents: progress runs pink into gold. */
+.dc-bar i { background: linear-gradient(90deg, var(--f-pink), var(--f-orange), var(--f-gold)); }
+.doc-card:hover { background: color-mix(in srgb, var(--page) 6%, var(--surface)); }
+
+/* Control panel tiles: each number in its own colour again. */
+.ctl-tile { background: linear-gradient(135deg, color-mix(in srgb, var(--k) 12%, var(--surface)), var(--surface) 75%); }
+.ctl-tile-ic, .ctl-tile-ic svg { color: var(--k) !important; }
+.ctl-tile-tx b { color: color-mix(in srgb, var(--k) 60%, var(--ink)); }
+
+/* The guide's opening band shares the greeting's gradient. */
+.guide-top {
+  color: #fff; border: 0; border-radius: 12px;
+  background:
+    radial-gradient(120% 140% at 100% 0%, rgba(255, 209, 102, .8) 0%, rgba(255, 209, 102, 0) 45%),
+    linear-gradient(115deg, #a81f58 0%, #c8306f 35%, #e0457b 65%, #f0604d 100%);
+}
+.guide-top-tx p { color: #fff; }
+.guide-top-art { color: rgba(255, 255, 255, .7); }
+.guide-top-btns .btn { background: rgba(255, 255, 255, .18); border-color: transparent; color: #fff; }
+.guide-top-btns .btn:hover { background: rgba(255, 255, 255, .28); border-color: transparent; }
+.guide-top-btns .btn.primary { background: #fff; color: #a81f58; }
+.guide-ic { background: linear-gradient(135deg, var(--page), color-mix(in srgb, var(--page) 55%, var(--f-gold))) !important; color: #fff !important;
+  width: 32px !important; height: 32px !important; border-radius: 8px; display: grid; place-items: center; }
+
+/* Mail: the open letter and unread rows in the page's teal. */
+.mail-row.on .mail-row-btn { background: color-mix(in srgb, var(--page) 12%, var(--surface)); }
+.mail-row.unread .mail-dot { background: var(--page); box-shadow: 0 0 0 3px color-mix(in srgb, var(--page) 22%, transparent); }
+
+/* Sign-in: the rail across the card, in the rail's gradient. */
+.auth-rail { background: linear-gradient(100deg, #45122b, #8a1f4f 55%, #c8306f); }
+
+/* The rail's icons sit on small tiles of their own hue; the page you are on
+   gets the full gradient tile. */
+.sidebar nav.tabs a .ti {
+  box-sizing: border-box; width: 28px !important; height: 28px !important; padding: 5px; border-radius: 7px;
+  background: color-mix(in srgb, var(--nh, #fff) 20%, transparent);
+}
+.sidebar nav.tabs a { padding-top: 5px; padding-bottom: 5px; gap: 10px; }
+.sidebar nav.tabs a.on .ti {
+  background: linear-gradient(135deg, var(--page), color-mix(in srgb, var(--page) 55%, var(--f-gold)));
+  box-shadow: 0 4px 10px -5px var(--page);
+}
+.sidebar nav.tabs a.on .ti, .sidebar nav.tabs a.on .ti * { color: #fff; }
