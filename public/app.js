@@ -148,7 +148,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-11-27f';
+  var APP_VERSION = '2026-12-02a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -2106,6 +2106,8 @@
     gauge: '<path d="M4 17a8 8 0 1116 0"/><path d="M12 17l4.5-5"/><circle cx="12" cy="17" r="1.3"/>',
     shield: '<path d="M12 3.5l7 2.5v5.5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6z"/><path d="M9 12l2 2 4-4"/>',
     pulse: '<path d="M3 12.5h4l2.5-6 4 12 2.5-6H21"/>',
+    image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 2.5-2 4.5 3.5"/>',
+    metoo: '<circle cx="10" cy="8.5" r="3.2"/><path d="M4 19.5c.6-3.3 3-5.2 6-5.2 1.3 0 2.5.3 3.4 1"/><path d="M18 13v6M15 16h6"/>',
   };
   function icon(name, cls) {
     var span = document.createElement('span');
@@ -17859,11 +17861,11 @@
         },
       });
       var count = h('b', { text: String(rep.votes) });
-      meToo.appendChild(h('span', { class: 'rep-metoo-ic', text: '👋', 'aria-hidden': 'true' }));
+      meToo.appendChild(h('span', { class: 'rep-metoo-ic', 'aria-hidden': 'true' }, [icon('metoo')]));
       meToo.appendChild(count);
 
       var line2 = [kind, sev, st];
-      if (rep.shots) line2.push(h('span', { class: 'rep-shots', text: '🖼 ' + rep.shots }));
+      if (rep.shots) line2.push(h('span', { class: 'rep-shots' }, [icon('image'), String(rep.shots)]));
       if (rep.dupOf) line2.push(h('span', { class: 'chip', text: t('repDupOf').replace('%s', rep.dupOf) }));
 
       return h('div', { class: 'rep-row' + (rep.severity === 'urgent' && rep.state === 'new' ? ' hot' : '') }, [
@@ -18206,7 +18208,7 @@
         dupBox.appendChild(h('div', { class: 'rep-dup-row' }, [
           h('code', { text: r.code || '' }),
           h('span', { class: 'grow', text: r.title }),
-          h('span', { class: 'rep-dup-votes', text: '👋 ' + r.votes }),
+          h('span', { class: 'rep-dup-votes' }, [icon('metoo'), String(r.votes)]),
           btn,
         ]));
       });
@@ -18394,7 +18396,7 @@
         h('span', { class: 'rep-kind k-' + rep.kind, text: rep.kind === 'bug' ? t('repKindBug') : t('repKindIdea') }),
         h('span', { class: 'rep-sev sev-' + rep.severity, text: severityLabel(rep.severity) }),
         h('span', { class: 'rep-state st-' + rep.state, text: stateLabel(rep.state) }),
-        h('span', { class: 'rep-shots', text: '👋 ' + t('repPeopleHit').replace('%s', rep.votes) }),
+        h('span', { class: 'rep-shots' }, [icon('metoo'), t('repPeopleHit').replace('%s', rep.votes)]),
       ]));
 
       bodyBox.appendChild(h('h3', { class: 'rep-detail-title', text: rep.title }));

@@ -62,4 +62,19 @@ Rows are 40px on a computer and 48px on a phone. Panels have 16–20px of paddin
 
 ## LINE
 
-The same world in Flex. A white bubble, a memo header row (number · department · date) in grey, the title in bold, a status line with a dot, and actions as full-width buttons in `#c8306f` (primary) or as links. A stamp image is not used. "Done" and "approved" are shown as an outlined box with the word. The rich menu is a 2×3 grid on the plum rail colour, with line icons and labels in paper white.
+The same world, built in Flex. Bubbles are white paper. The header holds a memo row (number · department · date) in `#69635D`, the title in bold, and a status line with a dot. A hairline separates header, body and footer. The primary action is a full-width button in `#C8306F`; everything else is a secondary button or a link. "Done", "approved" and "signed" use the stamp, drawn as a double-ruled box with the word in it (Flex can't rotate it). No emoji is used as an icon.
+
+- **Draft card (adding a task).** The person types only the title. The bot answers with one card already filled in: due in 7 days, the asker as owner, their ฝ่าย, ปกติ, and the usual reminders. Each row is a tap target:
+  - dates and times open LINE's own picker;
+  - people and ฝ่าย open a short list to tick;
+  - priority is four boxes in a row.
+
+  Typed text still works: a name toggles that person, a date sets the due date, anything else becomes the description, and the card shows a bold note saying what changed. `lib/linedraft.js`.
+- **Task card.** "เลื่อนกำหนด" opens LINE's calendar, so a date is never typed.
+- **Rich menu.** A 2×3 grid on the rail plum `#33121f`, with 1px-weight rules in `#4c2234`, line icons and labels in paper `#f3e6ec`. "เพิ่มงาน" sits on the lighter rail fill and has a pink plus as its only accent. Each region is a postback (`menu:<word>`), so a tap always means the button, even in the middle of a conversation. Source: `dev-tests/richmenu.html`, rendered at 2500×1686 and embedded in `lib/richmenu-image.js`. Bump `RICH_MENU_VERSION` when it changes.
+
+## Other surfaces
+
+- **Sign-in.** The paper card has the plum rail across its top with the mark and the name, so the brand is present before anyone signs in.
+- **Fallback page and emails.** These use the same tokens inline, a memo row (name · `/s/code` in mono), 6px radius and no shadow.
+- **Control panel.** The six figures are one ruled strip with numbers in Plex Mono, like the home KPIs.

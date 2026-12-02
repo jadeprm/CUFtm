@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-11-27f';
+window.STRINGS_VERSION = '2026-12-02a';
 
 window.STRINGS = {
   th: {
