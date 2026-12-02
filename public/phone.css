@@ -62,7 +62,7 @@ select, textarea {
   font-size: 16px;
   min-height: 42px;
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: 6px;
   width: 100%;
   border: 1px solid var(--line);
   background: var(--surface-2);
@@ -82,14 +82,14 @@ input[type=date], input[type=time] {
 input::-webkit-date-and-time-value { text-align: left; }
 
 .btn {
-  min-height: 40px; padding: 0 14px; border-radius: 10px; font-size: 14.5px;
+  min-height: 40px; padding: 0 14px; border-radius: 6px; font-size: 14.5px;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   line-height: 1.2; touch-action: manipulation;
 }
-.btn.sm { min-height: 34px; padding: 0 11px; font-size: 13.5px; border-radius: 9px; }
+.btn.sm { min-height: 34px; padding: 0 11px; font-size: 13.5px; border-radius: 5px; }
 .btn:active { transform: scale(.98); }
 
-.seg { border-radius: 10px; }
+.seg { border-radius: 6px; }
 .seg button { padding: 6px 12px; font-size: 14px; min-height: 32px; }
 /* A segmented control that does not fit scrolls along one line instead of
    wrapping into a block that looks like a second form. */
@@ -101,7 +101,7 @@ input::-webkit-date-and-time-value { text-align: left; }
 .field { gap: 4px; }
 .field > label { font-size: 12.5px; }
 .two { grid-template-columns: 1fr 1fr; gap: 10px; }
-.notice { font-size: 13.5px; padding: 10px 12px; border-radius: 10px; }
+.notice { font-size: 13.5px; padding: 10px 12px; border-radius: 6px; }
 
 /* ---- the top bar ---------------------------------------------------------- */
 
@@ -124,7 +124,7 @@ input::-webkit-date-and-time-value { text-align: left; }
 }
 .brand { flex: 1 1 auto; min-width: 0; margin: 0; gap: 10px; }
 .brand > div { min-width: 0; }
-.brand-mark { width: 28px; height: 28px; border-radius: 8px; }
+.brand-mark { width: 28px; height: 28px; border-radius: 5px; }
 #brand-name, #brand-sub { display: none; }
 .bar-title {
   display: block; font-size: 17px; font-weight: 700; letter-spacing: -.01em;
@@ -153,7 +153,7 @@ input::-webkit-date-and-time-value { text-align: left; }
   left: 8px; right: 8px; width: auto;
   max-height: calc(var(--vvh, 100dvh) - var(--sa-top) - var(--appbar-h)
                    - var(--tabbar-h) - var(--sa-floor) - 20px);
-  display: flex; flex-direction: column; border-radius: 16px;
+  display: flex; flex-direction: column; border-radius: 6px;
 }
 .pop[hidden] { display: none; }
 .pop .items { max-height: none; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
@@ -226,7 +226,7 @@ main {
 .fab:not([hidden]) {
   position: fixed; z-index: 39; right: 16px;
   bottom: calc(var(--tabbar-h) + var(--sa-floor) + 14px);
-  width: 56px; height: 56px; border-radius: 18px; border: none; padding: 0;
+  width: 56px; height: 56px; border-radius: 6px; border: none; padding: 0;
   display: grid; place-items: center; cursor: pointer;
   background: var(--accent); color: var(--accent-ink);
   box-shadow: 0 8px 20px -6px rgba(181, 30, 100, .6), 0 2px 6px rgba(0, 0, 0, .12);
@@ -262,7 +262,7 @@ main {
   width: 100%; max-width: none; margin: 0;
   max-height: calc(var(--vvh, 100dvh) - var(--sa-top) - 10px);
   border: none; border-top: 1px solid var(--line);
-  border-radius: 18px 18px 0 0;
+  border-radius: 6px 18px 0 0;
   display: flex; flex-direction: column;
   box-shadow: 0 -10px 40px -12px rgba(0, 0, 0, .35);
   transition: transform .2s ease;
@@ -342,12 +342,12 @@ main {
 .act-list { display: flex; flex-direction: column; }
 .act {
   display: flex; align-items: center; gap: 14px; width: 100%;
-  padding: 12px 10px; border: none; background: none; border-radius: 12px;
+  padding: 12px 10px; border: none; background: none; border-radius: 6px;
   text-align: left; font: inherit; color: var(--ink); cursor: pointer;
 }
 .act:active { background: var(--surface-2); }
 .act-ic {
-  width: 42px; height: 42px; border-radius: 12px;
+  width: 42px; height: 42px; border-radius: 6px;
   background: var(--accent-soft); color: var(--accent);
 }
 .act-ic svg { width: 22px; height: 22px; }
@@ -371,7 +371,7 @@ main {
 .ph-toolbar .grow { flex: 1; }
 .ph-ibtn {
   position: relative; flex: none;
-  width: 40px; height: 40px; border-radius: 12px; padding: 0;
+  width: 40px; height: 40px; border-radius: 6px; padding: 0;
   display: grid; place-items: center;
   border: 1px solid var(--line); background: var(--surface); color: var(--ink-soft); cursor: pointer;
 }
@@ -383,7 +383,7 @@ main {
   border: 2px solid var(--bg);
 }
 .ph-search { margin: -2px 0 10px; }
-.ph-search input { min-height: 40px; border-radius: 12px; background: var(--surface); }
+.ph-search input { min-height: 40px; border-radius: 6px; background: var(--surface); }
 
 /* Status as one scrolling line of chips. */
 .ph-chips {
@@ -422,17 +422,17 @@ main {
 .strip-rail::-webkit-scrollbar { display: none; }
 .event-card {
   scroll-snap-align: start; width: 68vw; min-width: 0; max-width: 16rem;
-  padding: 8px 11px; border-radius: 12px;
+  padding: 8px 11px; border-radius: 6px;
 }
 .ec-title { font-size: 14px; }
 
 /* The tasks themselves: same card, less air. */
 ul.tasks { gap: 8px; }
 li.task {
-  padding: 11px 12px 11px 11px; gap: 2px 10px; border-radius: 12px;
+  padding: 11px 12px 11px 11px; gap: 2px 10px; border-radius: 6px;
   grid-template-columns: auto 1fr auto;
 }
-.status-btn { width: 24px; height: 24px; margin-top: 0; border-radius: 7px; }
+.status-btn { width: 24px; height: 24px; margin-top: 0; border-radius: 5px; }
 .t-title { font-size: 14.5px; line-height: 1.4; }
 .t-meta { gap: 5px; margin-top: 4px; }
 .t-meta .chip { font-size: 11.5px; padding: 1px 8px; }
@@ -507,12 +507,12 @@ li.task {
  * which is exactly what a month view is for; the day's actual items are
  * listed underneath when it is tapped.
  */
-.ph-month { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 6px 4px 8px; }
+.ph-month { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 6px 4px 8px; }
 .ph-month .ph-wk { display: grid; grid-template-columns: repeat(7, 1fr); }
 .ph-month .ph-wd { text-align: center; font-size: 11px; color: var(--ink-faint); padding: 2px 0 6px; font-weight: 500; }
 .ph-day {
   border: none; background: none; font: inherit; color: var(--ink); cursor: pointer;
-  height: 46px; padding: 3px 0 0; border-radius: 12px;
+  height: 46px; padding: 3px 0 0; border-radius: 6px;
   display: flex; flex-direction: column; align-items: center; gap: 4px;
 }
 .ph-day .dn {
@@ -540,7 +540,7 @@ li.task {
 .ph-row {
   display: grid; grid-template-columns: 3.4rem 4px 1fr; gap: 10px; align-items: center;
   width: 100%; padding: 10px 12px 10px 10px; text-align: left;
-  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
   font: inherit; color: var(--ink); cursor: pointer;
 }
 .ph-row .at { font-size: 12.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; text-align: right; }
@@ -552,12 +552,12 @@ li.task {
 .ph-row.k-event { --c: var(--doing); }
 .ph-row.done .tx b { text-decoration: line-through; color: var(--ink-faint); }
 .ph-none { font-size: 13px; color: var(--ink-faint); padding: 14px; text-align: center;
-  border: 1px dashed var(--line); border-radius: 12px; }
+  border: 1px dashed var(--line); border-radius: 6px; }
 
 /* ---- documents ------------------------------------------------------------ */
 
 .doc-list { gap: 8px; }
-.doc-card { padding: 11px 12px; gap: 6px; border-radius: 12px; }
+.doc-card { padding: 11px 12px; gap: 6px; border-radius: 6px; }
 .dc-title { font-size: 14.5px; }
 .dc-meta { font-size: 12px; }
 .chain-n { margin-top: 22px; }
@@ -576,7 +576,7 @@ li.task {
 .tablewrap tbody { display: flex; flex-direction: column; gap: 8px; }
 .tablewrap tr {
   display: flex; flex-direction: column; gap: 6px;
-  padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 11px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
 }
 .tablewrap tr.off { opacity: .7; }
 .tablewrap td { display: flex; gap: 10px; align-items: flex-start; padding: 0; border: none; text-align: left !important; }
@@ -612,7 +612,7 @@ td .who-cell { gap: 10px; }
 /* The profile is a page, not a dialog floating in one: no frame around it. */
 main > .modal {
   width: 100% !important; max-width: none; margin: 0 !important;
-  border-radius: 14px; box-shadow: none; max-height: none; overflow: visible;
+  border-radius: 6px; box-shadow: none; max-height: none; overflow: visible;
 }
 main > .modal > .body { padding: 14px var(--gutter); gap: 16px; overflow: visible; }
 main > .modal > footer {
@@ -631,7 +631,7 @@ main > .modal > footer .btn { flex: 1; min-height: 44px; }
   min-height: 100dvh; padding: calc(var(--sa-top) + 20px) var(--gutter) calc(var(--sa-bottom) + 20px);
   place-items: center;
 }
-.auth { width: 100%; max-width: 24rem; padding: 22px 18px; border-radius: 16px; }
+.auth { width: 100%; max-width: 24rem; padding: 22px 18px; border-radius: 6px; }
 .auth .btn.primary { min-height: 46px; font-size: 15.5px; }
 
 /* ---- things a phone does not need ----------------------------------------- */
@@ -658,7 +658,7 @@ li.task:hover, .doc-card:hover, .event-card:hover { box-shadow: var(--shadow-1);
 .kanban.kb-phone::-webkit-scrollbar { display: none; }
 .kb-phone .kb-col {
   flex: 0 0 min(84vw, 22rem); scroll-snap-align: start;
-  min-height: 9rem; padding: 8px; border-radius: 14px;
+  min-height: 9rem; padding: 8px; border-radius: 6px;
 }
 .kb-phone .kb-head { padding: 4px 4px 2px; font-size: 14px; }
 .kb-phone .kb-empty { padding: 26px 10px; }
@@ -689,7 +689,7 @@ li.task:hover, .doc-card:hover, .event-card:hover { box-shadow: var(--shadow-1);
    One title line with the badge and code in it, one line of chips under it:
    about 56px a card instead of 90. */
 ul.tasks { gap: 6px; }
-li.task { padding: 7px 10px 7px 9px; gap: 0 9px; border-radius: 10px; box-shadow: none; }
+li.task { padding: 7px 10px 7px 9px; gap: 0 9px; border-radius: 6px; box-shadow: none; }
 li.task .status-btn { width: 22px; height: 22px; border-radius: 6px; margin-top: 1px; }
 li.task .t-title { font-size: 13.5px; line-height: 1.45; font-weight: 500; }
 li.task .t-meta { gap: 4px; margin-top: 3px; }
@@ -748,7 +748,7 @@ li.task:has(.role-watch) { border-style: solid; }
 
 /* ---- user access on a phone: one line per person, tap to open ------------ */
 .users-table tbody { gap: 6px; }
-.users-table tr.urow { padding: 8px 10px; gap: 6px; border-radius: 12px; font-size: 13.5px; }
+.users-table tr.urow { padding: 8px 10px; gap: 6px; border-radius: 6px; font-size: 13.5px; }
 .users-table tr.urow:not(.open) > td:not(.u-head) { display: none; }
 .users-table tr.urow.open { border-color: var(--accent, #c2185b); box-shadow: 0 2px 10px rgba(194,24,91,.08); }
 .users-table .u-head { cursor: pointer; font-weight: 400 !important; }

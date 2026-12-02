@@ -186,13 +186,22 @@
         var v = props[k];
         if (v === null || v === undefined || v === false) return;
         if (k === 'class') node.className = v;
-        else if (k === 'text') node.textContent = v;   // never innerHTML for data
+        else if (k === 'text') {
+          node.textContent = v;   // never innerHTML for data
+          // A lone ✕ is drawn as the icon set's cross; the glyph stays as the
+          // text so everything that recognises a close button still does.
+          if (v === '✕' && tag === 'button') {
+            node.classList.add('x-btn');
+            if (!props['aria-label']) node.setAttribute('aria-label', t('close'));
+          }
+        }
         else if (k === 'html') node.innerHTML = v;     // only for our own markup
         else if (k.slice(0, 2) === 'on') node.addEventListener(k.slice(2), v);
         else if (k === 'dataset') Object.keys(v).forEach(function (d) { node.dataset[d] = v[d]; });
         else if (v === true) node.setAttribute(k, '');
         else node.setAttribute(k, v);
       });
+      if (props.text === '✕' && tag === 'button') node.classList.add('x-btn');
     }
     (kids || []).forEach(function (kid) {
       if (kid === null || kid === undefined || kid === false) return;
@@ -5257,6 +5266,13 @@
 
       var pane = h('div', { class: 'pane' });
 
+      pane.appendChild(memoHeader([
+        [t('memoNo'), doc.docNumber || '—', 'mono'],
+        [t('memoDept'), doc.department ? deptLabel(doc.department) : (doc.createdBy ? nameOf(doc.createdBy) : '—')],
+        [t('memoDate'), stampDate(doc.createdAt, { day: 'numeric', month: 'short', year: 'numeric' })],
+        [t('memoSubject'), doc.title],
+      ], doc.stage === 'sent' ? t('stampSigned') : doc.stage === 'done' ? t('stampApproved') : null));
+
       pane.appendChild(h('div', { class: 'view-band' }, [
         h('span', { class: 'vb-status st-' + (doc.stage === 'sent' || doc.stage === 'done' ? 'done'
           : doc.stage === 'rejected' ? 'feedback' : 'doing'),
@@ -7540,6 +7556,21 @@
   }
 
   /* ---------- task modal ------------------------------------------------ */
+  /**
+   * The memo header: the ruled grid a บันทึกข้อความ opens with — number, unit,
+   * date — so a record reads as the committee's own paperwork. Pairs of
+   * [label, value, class]. A finished record carries its rubber stamp.
+   */
+  function memoHeader(pairs, stamp) {
+    var dl = h('dl', { class: 'memo' });
+    pairs.forEach(function (p) {
+      dl.appendChild(h('dt', { text: p[0] }));
+      dl.appendChild(h('dd', { class: p[2] || '', text: p[1] }));
+    });
+    if (!stamp) return dl;
+    return h('div', { class: 'memo-wrap' }, [dl, h('span', { class: 'stamp land', text: stamp })]);
+  }
+
   function openTask(task) {
     var isNew = !task;
     var draft = {
@@ -8005,6 +8036,12 @@
       }
 
       return h('div', { class: 'pane view-pane' }, [
+        memoHeader([
+          [t('memoNo'), task.code || '—', 'mono'],
+          [t('memoDept'), task.department ? deptLabel(task.department) : '—'],
+          [t('memoDate'), task.createdAt ? stampDate(task.createdAt, { day: 'numeric', month: 'short', year: 'numeric' }) : '—'],
+          [t('memoDue'), task.dueDate ? whenWording(task.dueDate, task.dueTime) : '—'],
+        ], task.status === 'done' ? t('stampDone') : null),
         band,
         task.description
           ? h('p', { class: 'view-desc', text: task.description })
@@ -8083,19 +8120,19 @@
       clear(footer);
 
       if (mode === 'view') {
-        footer.appendChild(h('button', { class: 'btn primary', text: t('close'), onclick: close }));
+        footer.appendChild(h('button', { class: 'btn', text: t('close'), onclick: close }));
         if (mayEdit) {
           footer.appendChild(h('button', {
-            class: 'btn', text: '✎ ' + t('editTask'),
+            class: 'btn primary', text: t('editTask'),
             onclick: function () { mode = 'edit'; pane = 'detail'; paintPanes(); },
           }));
         }
         if (task.dueDate) {
           footer.appendChild(h('a', {
-            class: 'btn', target: '_blank', rel: 'noopener',
+            target: '_blank', rel: 'noopener',
             // Shorter on a phone, where the footer gives each button half a
             // line and the full wording was cut off mid-word.
-            href: googleCalUrl(task), text: '📅 ' + (isPhone() ? 'Google Calendar' : t('addToCalendar')),
+            href: googleCalUrl(task), class: 'btn with-ic', text: (isPhone() ? 'Google Calendar' : t('addToCalendar')),
           }));
         }
         // A link for somebody in another ฝ่าย who cannot see this task.
@@ -11341,7 +11378,7 @@
 
     g.fillStyle = '#14121a';
     g.textAlign = 'center';
-    var font = '"Anuphan", "IBM Plex Sans Thai", system-ui, sans-serif';
+    var font = '"IBM Plex Sans Thai", system-ui, sans-serif';
     if (link.title) {
       g.font = '600 110px ' + font;
       g.fillText(String(link.title).slice(0, 48), W / 2, y - 150);
