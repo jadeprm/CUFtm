@@ -148,7 +148,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-02b';
+  var APP_VERSION = '2026-12-02c';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -2217,7 +2217,7 @@
     var veil = h('div', { class: 'veil', onclick: function (e) { if (e.target === veil) veil.remove(); } });
     var list = h('div', { class: 'act-list' }, items.filter(Boolean).map(function (it) {
       return h('button', {
-        type: 'button', class: 'act' + (it.danger ? ' danger' : ''),
+        type: 'button', class: 'act' + (it.danger ? ' danger' : '') + (it.icon ? ' act-' + it.icon : ''),
         onclick: function () { veil.remove(); it.onclick(); },
       }, [
         it.icon ? icon(it.icon, 'act-ic') : null,
@@ -2230,7 +2230,7 @@
     veil.appendChild(h('div', { class: 'modal act-sheet' }, [
       h('header', {}, [
         h('h2', { text: title }),
-        h('button', { class: 'btn ghost sm', text: '✕', onclick: function () { veil.remove(); } }),
+        h('button', { class: 'btn ghost sm x-btn', type: 'button', 'aria-label': t('close') || 'close', text: '✕', onclick: function () { veil.remove(); } }),
       ]),
       h('div', { class: 'body' }, [list]),
     ]));
@@ -6562,11 +6562,18 @@
         type: 'button', class: 'btn work-filter' + (taskFilterCount() ? ' on' : ''), onclick: openTaskFilterSheet,
       }, [icon('filter'), h('span', { text: t('phFilters') }),
         taskFilterCount() ? h('span', { class: 'badge-n', text: String(taskFilterCount()) }) : null]),
-      mayCreate() ? h('span', { class: 'split-btn' }, [
-        h('button', { class: 'btn primary', text: t('newTask'), onclick: function () { openTask(null); } }),
-        h('button', { class: 'btn primary split-more', type: 'button', 'aria-label': t('workMoreCreate'), title: t('workMoreCreate'),
-          onclick: openCreateSheet, text: '\u22ef' }),
-      ]) : (mayCallMeeting() ? h('button', { class: 'btn', text: t('mtgNew'), onclick: function () { openMeeting(null); } }) : null),
+      // Task, event and meeting are three different things to make, so they
+      // are three buttons; the file import is the rare one, an icon beside them.
+      h('span', { class: 'make-btns' }, [
+        mayCreate() ? h('button', { class: 'btn primary make-task', type: 'button', onclick: function () { openTask(null); } },
+          [icon('task'), h('span', { text: t('newTask') })]) : null,
+        mayCreate() ? h('button', { class: 'btn make-event', type: 'button', onclick: function () { openEvent(null); } },
+          [icon('event'), h('span', { text: t('newEvent') })]) : null,
+        mayCallMeeting() ? h('button', { class: 'btn make-meeting', type: 'button', onclick: function () { openMeeting(null); } },
+          [icon('meeting'), h('span', { text: t('mtgNew') })]) : null,
+        mayCreate() ? h('button', { class: 'btn make-import', type: 'button', title: t('importTasks'), 'aria-label': t('importTasks'), onclick: function () { openImport(); } },
+          [icon('upload')]) : null,
+      ]),
     ]));
 
     upcomingList(main, mineOnly);

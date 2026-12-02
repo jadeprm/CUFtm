@@ -2717,3 +2717,53 @@ input:focus, select:focus, textarea:focus, .work-find input.search:focus {
   box-shadow: 0 4px 10px -5px var(--page);
 }
 .sidebar nav.tabs a.on .ti, .sidebar nav.tabs a.on .ti * { color: #fff; }
+
+/* ---- making things: three buttons on the work page, a sheet elsewhere ---- */
+.make-btns { display: inline-flex; gap: 6px; align-items: center; flex: none; }
+.make-btns .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.make-btns .btn .ic svg, .make-btns .btn svg { width: 16px; height: 16px; }
+.make-event { color: color-mix(in srgb, var(--f-gold) 50%, var(--ink)); border-color: color-mix(in srgb, var(--f-gold) 45%, var(--line)); background: color-mix(in srgb, var(--f-gold) 10%, var(--surface)); }
+.make-event:hover { background: color-mix(in srgb, var(--f-gold) 18%, var(--surface)); }
+.make-meeting { color: color-mix(in srgb, var(--f-indigo) 65%, var(--ink)); border-color: color-mix(in srgb, var(--f-indigo) 40%, var(--line)); background: color-mix(in srgb, var(--f-indigo) 9%, var(--surface)); }
+.make-meeting:hover { background: color-mix(in srgb, var(--f-indigo) 16%, var(--surface)); }
+.make-import { padding-left: 9px; padding-right: 9px; }
+@media (max-width: 1280px) { .make-event span, .make-meeting span { display: none; } .make-event, .make-meeting { padding-left: 9px; padding-right: 9px; } }
+@media (max-width: 720px) { .make-btns { display: none; } }
+
+.act-sheet { max-width: 34rem; }
+.act-sheet > .body { padding: 10px 14px 16px; }
+.act-list { display: flex; flex-direction: column; gap: 8px; }
+.act {
+  --k: var(--f-pink);
+  display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box;
+  padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--k) 25%, var(--line)); border-radius: 10px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--k) 9%, var(--surface)), var(--surface) 70%);
+  text-align: left; font: inherit; color: var(--ink); cursor: pointer;
+  transition: background-color .15s ease-out, border-color .15s ease-out, transform .15s ease-out;
+}
+.act:hover { border-color: color-mix(in srgb, var(--k) 55%, var(--line)); background: color-mix(in srgb, var(--k) 14%, var(--surface)); }
+.act:active { transform: scale(.99); }
+.act:focus-visible { outline: 2px solid var(--k); outline-offset: 2px; }
+.act.act-task { --k: var(--f-pink); }
+.act.act-event { --k: var(--f-gold); }
+.act.act-meeting { --k: var(--f-indigo); }
+.act.act-upload { --k: var(--f-teal); }
+.act-ic {
+  width: 42px; height: 42px; border-radius: 10px; flex: none; display: grid; place-items: center;
+  background: linear-gradient(135deg, var(--k), color-mix(in srgb, var(--k) 55%, var(--f-gold))); color: #fff;
+  box-shadow: 0 6px 14px -7px var(--k);
+}
+.act-ic svg { width: 21px; height: 21px; }
+.act-tx { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.act-tx b { font-size: 15px; font-weight: 600; color: color-mix(in srgb, var(--k) 35%, var(--ink)); }
+.act-tx small { font-size: 12.5px; color: var(--ink-soft); line-height: 1.45; }
+.act.danger { --k: var(--f-red); }
+@media (max-width: 720px) {
+  .act-sheet > .body { padding: 8px 12px calc(14px + var(--sa-bottom, 0px)); }
+  .act { padding: 12px; min-height: 60px; }
+}
+/* Room for the three make buttons on one row: the search gives way first. */
+@media (min-width: 721px) {
+  .work-find { flex: 1 1 9rem; min-width: 9rem; max-width: 16rem; }
+  .work-find input.search { width: 100%; min-width: 0; }
+}

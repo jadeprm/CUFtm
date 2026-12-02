@@ -11,7 +11,7 @@ Mode: **Operate** for the app, **Read** for the guide, privacy and terms. The wo
 
 ## Colour
 
-Strategy: **the fair** (revised 2026-12-02b at the committee's request: "more colourful than before"). Paper stays the ground, and colour does the wayfinding and carries the event's festive voice.
+Strategy: **the fair** (revised 2026-12-02c at the committee's request: "more colourful than before"). Paper stays the ground, and colour does the wayfinding and carries the event's festive voice.
 
 - **One hue per page** (`--page`): home pink, work sky `#2f86f0`, schedule violet `#8b5cf6`, docs orange `#f2742b`, shelf and requests green `#17a673`, mail teal `#0ea5a4`, reports red `#e5484d`, announce gold `#f5a524`, control and admin indigo `#5b5bd6`. The hue is used in four places: the 3px ribbon under the top bar, the square before the page title, card heads, and empty states. As text it is mixed 62% toward `--ink` (`--pg-tx`), and as an icon 82% (`--pg-ic`), so one rule works in both themes.
 - **The greeting** on home is a full gradient band: berry `#a81f58`, then pink, then coral, then gold, with a gold glow top-right, a violet glow below, two soft white discs, and white text. The guide's opening band uses the same gradient.
