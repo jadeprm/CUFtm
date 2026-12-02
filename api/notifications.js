@@ -30,6 +30,8 @@ import {
  *   POST   /api/notifications?do=feed-report   tell the admins about one
  *   GET    /api/notifications?do=feed-flagged  admin: what has been reported
  *   POST   /api/notifications?do=feed-flagged  admin: looked at it, nothing wrong
+ *
+ * And อีเมลฝ่าย: ?do=mail-* — see lib/mailapi.js.
  */
 async function handler(request) {
   if (!hasDatabase) return noDatabase();
@@ -42,6 +44,12 @@ async function handler(request) {
 
   const action = requestUrl(request).searchParams.get('do') || '';
   if (action.indexOf('feed') === 0) return feed(request, action, sql, me);
+  // อีเมลฝ่าย. Loaded on demand: the IMAP and SMTP libraries are heavy, and
+  // nothing else this function does needs them.
+  if (action.indexOf('mail-') === 0) {
+    const { mailRequest } = await import('../lib/mailapi.js');
+    return mailRequest(request, action, sql, me);
+  }
 
   if (request.method === 'GET') {
     const rows = await sql`

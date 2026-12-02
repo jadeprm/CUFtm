@@ -2107,6 +2107,7 @@
     shield: '<path d="M12 3.5l7 2.5v5.5c0 4.3-2.9 7.6-7 9-4.1-1.4-7-4.7-7-9V6z"/><path d="M9 12l2 2 4-4"/>',
     pulse: '<path d="M3 12.5h4l2.5-6 4 12 2.5-6H21"/>',
     image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 2.5-2 4.5 3.5"/>',
+    mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
     metoo: '<circle cx="10" cy="8.5" r="3.2"/><path d="M4 19.5c.6-3.3 3-5.2 6-5.2 1.3 0 2.5.3 3.4 1"/><path d="M18 13v6M15 16h6"/>',
   };
   function icon(name, cls) {
@@ -2286,7 +2287,7 @@
       work: 'navWork', calendar: 'navCalendar', docs: 'navDocs', announce: 'navAnnounce',
       admin: 'navAdmin', profile: 'profile', links: 'navLinks',
       account: 'navAccount', guide: 'navGuide', control: 'navControl',
-      reports: 'navReports', shelf: 'navShelf',
+      reports: 'navReports', shelf: 'navShelf', mail: 'navMail',
     }[S.page] || 'navWork');
   }
 
@@ -2417,7 +2418,7 @@
     // On a phone, the drawer also carries the pages that have no room in the bar.
     if (isPhone()) {
       // The calendar is in the bar now (it opens my schedule, with the committee calendar a tab away).
-      var pages = [['shelf', 'navShelf', 'folder'],
+      var pages = [['shelf', 'navShelf', 'folder'], ['mail', 'navMail', 'mail'],
         ['announce', 'navAnnounce', 'megaphone', S.canManage],
         ['requests', 'navRequests', 'user', S.canApprove],
         ['control', 'navControl', 'gauge', S.canManage],
@@ -2761,7 +2762,7 @@
     }
     if (page === 'more') page = S.page || 'home';
     if (['home', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
-      'reports', 'shelf', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
+      'reports', 'shelf', 'mail', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
     if (page === 'requests' && !S.canApprove) page = 'work';
     if ((page === 'admin' || page === 'announce') && !S.canManage) page = 'work';
     // Leaving the admin page drops whatever it was last saying, so coming back
@@ -6046,6 +6047,7 @@
     if (S.page === 'links') return pageLinks(main);
     if (S.page === 'reports') return pageReports(main);
     if (S.page === 'shelf') return pageShelf(main);
+    if (S.page === 'mail') return pageMail(main);
     if (S.page === 'admin') return pageAdmin(main);
     if (S.page === 'announce') return pageAnnounce(main);
     if (S.page === 'requests') return pageRequests(main);
@@ -16751,6 +16753,363 @@
    * That is the difference between a filing system people browse and one they
    * learn to avoid, which is the thing this page exists to fix.
    */
+  /* ======================================================================
+     อีเมลฝ่าย: each ฝ่าย's @chulafair.com mail, read from and sent through
+     the ฝ่าย's own Gmail. The server opens the mailbox per request and keeps
+     nothing; see lib/mailbox.js.
+     ====================================================================== */
+  function pageMail(main) {
+    var st = S.mail || (S.mail = { dept: null, folder: 'inbox', page: 0, q: '', open: null });
+    var boxes = [];
+    var notice = h('div', { class: 'notice', hidden: true });
+    function say(kind, text) { notice.hidden = !text; notice.className = 'notice ' + kind; notice.textContent = text || ''; }
+    var mailUrl = function (verb, extra) {
+      return '/api/notifications' + API.qs(Object.assign({ do: 'mail-' + verb, dept: st.dept, folder: st.folder }, extra || {}));
+    };
+
+    var head = h('div', { class: 'page-head mail-head' }, [h('h1', { text: t('navMail') })]);
+    var picker = h('select', { class: 'mail-pick', 'aria-label': t('mailWhich') });
+    var composeBtn = h('button', { class: 'btn primary', text: t('mailCompose'), onclick: function () { openCompose(null, ''); } });
+    var setupBtn = h('button', { class: 'btn', text: t('mailSetup'), onclick: function () { openMailSetup(current(), load); } });
+    var tools = h('div', { class: 'mail-tools' }, [picker, setupBtn, composeBtn]);
+    head.appendChild(tools);
+    main.appendChild(head);
+    main.appendChild(notice);
+    var body = h('div', { class: 'mail-body' });
+    main.appendChild(body);
+    main.classList.add('wide');
+
+    function current() { return boxes.filter(function (b) { return b.department === st.dept; })[0] || null; }
+
+    picker.onchange = function () { st.dept = picker.value; st.page = 0; st.open = null; st.q = ''; draw(); };
+
+    function load() {
+      body.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+      api('/api/notifications?do=mail-boxes').then(function (res) {
+        boxes = res.boxes || [];
+        S.mailKeyReady = res.keyReady;
+        if (!boxes.some(function (b) { return b.department === st.dept; })) {
+          var first = boxes.filter(function (b) { return b.connected && b.canUse; })[0] || boxes[0];
+          st.dept = first ? first.department : null;
+        }
+        clear(picker);
+        boxes.forEach(function (b) {
+          picker.appendChild(h('option', { value: b.department, text: b.name + (b.connected ? '' : ' · ' + t('mailNotConnected')) }));
+        });
+        picker.value = st.dept || '';
+        picker.hidden = boxes.length < 2;
+        draw();
+      }).catch(function (err) { clear(body); say('err', errText(err.code)); });
+    }
+
+    function draw() {
+      clear(body);
+      say('', '');
+      var box = current();
+      setupBtn.hidden = !(box && box.canSetup && box.connected);
+      composeBtn.hidden = !(box && box.connected && box.canUse);
+      if (!box) {
+        body.appendChild(h('div', { class: 'empty' }, [h('p', { text: t('mailNoBoxes') })]));
+        return;
+      }
+      if (!box.connected) {
+        body.appendChild(h('div', { class: 'card mail-empty' }, [
+          h('h2', { text: t('mailNotYet').replace('%s', box.name) }),
+          h('p', { class: 'hint', text: box.canSetup ? t('mailNotYetHead') : t('mailNotYetMember') }),
+          box.canSetup ? h('button', { class: 'btn primary', text: t('mailConnect'), onclick: function () { openMailSetup(box, load); } }) : null,
+        ]));
+        return;
+      }
+      if (box.lastError && box.canSetup) say('warn', t('mailLastError') + ' ' + mailErr(box.lastError));
+      var layout = h('div', { class: 'mail-split' + (st.open ? ' reading' : '') });
+      var listCol = h('section', { class: 'mail-list-col' });
+      var readCol = h('section', { class: 'mail-read-col' });
+      layout.appendChild(listCol);
+      layout.appendChild(readCol);
+      body.appendChild(layout);
+      drawList(listCol, box);
+      if (st.open) drawMessage(readCol, box);
+      else readCol.appendChild(h('div', { class: 'mail-nothing' }, [h('p', { text: t('mailPick') })]));
+    }
+
+    function drawList(col, box) {
+      var seg = h('div', { class: 'seg mail-folders', role: 'tablist' });
+      [['inbox', 'mailInbox'], ['sent', 'mailSent'], ['trash', 'mailTrash']].forEach(function (f) {
+        seg.appendChild(h('button', {
+          class: st.folder === f[0] ? 'on' : '', role: 'tab', 'aria-selected': String(st.folder === f[0]), text: t(f[1]),
+          onclick: function () { st.folder = f[0]; st.page = 0; st.open = null; draw(); },
+        }));
+      });
+      var find = h('input', { type: 'search', class: 'mail-find', placeholder: t('mailSearch'), value: st.q, 'aria-label': t('mailSearch') });
+      find.onkeydown = function (e) { if (e.key === 'Enter') { st.q = find.value.trim(); st.page = 0; st.open = null; draw(); } };
+      col.appendChild(h('div', { class: 'mail-list-head' }, [seg, find]));
+      col.appendChild(h('div', { class: 'mail-addr' }, [box.address]));
+      var list = h('ul', { class: 'mail-list', role: 'list' });
+      col.appendChild(list);
+      list.appendChild(h('li', { class: 'muted-line', text: t('loading') }));
+      api(mailUrl('list', { page: st.page, q: st.q })).then(function (res) {
+        clear(list);
+        if (!res.messages.length) list.appendChild(h('li', { class: 'mail-none', text: st.q ? t('mailNoMatch') : t('mailEmpty') }));
+        res.messages.forEach(function (m) {
+          var who = st.folder === 'sent' ? (m.to[0] || {}) : (m.from[0] || {});
+          var li = h('li', { class: 'mail-row' + (m.seen ? '' : ' unread') + (st.open === m.uid ? ' on' : '') }, [
+            h('button', { type: 'button', class: 'mail-row-btn', onclick: function () { st.open = m.uid; draw(); } }, [
+              h('span', { class: 'mail-dot', 'aria-hidden': 'true' }),
+              h('span', { class: 'mail-who', text: (st.folder === 'sent' ? t('mailToShort') + ' ' : '') + (who.name || who.address || '—') }),
+              h('span', { class: 'mail-when', text: mailDate(m.date) }),
+              h('span', { class: 'mail-subj' }, [m.attachments ? icon('link', 'mail-clip') : null, m.subject || t('mailNoSubject')]),
+            ]),
+          ]);
+          if (!m.seen) li.querySelector('.mail-row-btn').setAttribute('aria-label', t('mailUnread') + ': ' + (m.subject || ''));
+          list.appendChild(li);
+        });
+        var pages = Math.ceil(res.total / res.pageSize);
+        if (pages > 1) {
+          col.appendChild(h('div', { class: 'mail-pager' }, [
+            h('button', { class: 'btn sm', text: '‹', 'aria-label': t('previous'), disabled: st.page === 0 || null,
+              onclick: function () { st.page -= 1; st.open = null; draw(); } }),
+            h('span', { class: 'mono', text: (st.page + 1) + ' / ' + pages }),
+            h('button', { class: 'btn sm', text: '›', 'aria-label': t('next'), disabled: st.page + 1 >= pages || null,
+              onclick: function () { st.page += 1; st.open = null; draw(); } }),
+          ]));
+        }
+      }).catch(function (err) { clear(list); list.appendChild(h('li', { class: 'mail-none', text: mailErr(err.code) })); });
+    }
+
+    function drawMessage(col, box) {
+      col.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+      var uid = st.open;
+      api(mailUrl('read', { uid: uid })).then(function (res) {
+        if (st.open !== uid) return;
+        var m = res.message;
+        clear(col);
+        var names = function (list) { return (list || []).map(function (p) { return p.name ? p.name + ' <' + p.address + '>' : p.address; }).join(', '); };
+        var bar = h('div', { class: 'mail-actions' }, [
+          h('button', { class: 'btn sm mail-back', text: t('back'), onclick: function () { st.open = null; draw(); } }),
+          h('button', { class: 'btn sm primary', text: t('mailReply'), onclick: function () { openCompose(m, 'reply'); } }),
+          h('button', { class: 'btn sm', text: t('mailReplyAll'), onclick: function () { openCompose(m, 'all'); } }),
+          h('button', { class: 'btn sm', text: t('mailForward'), onclick: function () { openCompose(m, 'fwd'); } }),
+          h('span', { class: 'grow' }),
+          h('button', { class: 'btn sm', text: t('mailMarkUnread'), onclick: function () {
+            api('/api/notifications?do=mail-seen', { method: 'POST', body: { department: st.dept, folder: st.folder, uid: uid, seen: false } })
+              .then(function () { st.open = null; draw(); }).catch(function (err) { say('err', mailErr(err.code)); });
+          } }),
+          h('button', { class: 'btn sm danger', text: st.folder === 'trash' ? t('mailDeleteForever') : t('mailDelete'), onclick: function () {
+            if (st.folder === 'trash' && !confirm(t('mailDeleteSure'))) return;
+            api('/api/notifications?do=mail-trash', { method: 'POST', body: { department: st.dept, folder: st.folder, uid: uid } })
+              .then(function () { st.open = null; draw(); }).catch(function (err) { say('err', mailErr(err.code)); });
+          } }),
+        ]);
+        col.appendChild(bar);
+        col.appendChild(h('h2', { class: 'mail-title', text: m.subject || t('mailNoSubject') }));
+        var pairs = [[t('mailFrom'), names(m.from)], [t('mailTo'), names(m.to)]];
+        if (m.cc && m.cc.length) pairs.push([t('mailCc'), names(m.cc)]);
+        pairs.push([t('memoDate'), m.date ? fmtWhen(m.date) : '—', 'mono']);
+        var dl = h('dl', { class: 'mail-meta' });
+        pairs.forEach(function (p) { dl.appendChild(h('dt', { text: p[0] })); dl.appendChild(h('dd', { class: p[2] || '', text: p[1] })); });
+        col.appendChild(dl);
+        if (m.attachments && m.attachments.length) {
+          col.appendChild(h('div', { class: 'mail-files' }, m.attachments.map(function (f) {
+            return h('button', { class: 'chip mail-file', type: 'button', onclick: function () {
+              saveUrl(API.url(mailUrl('file', { uid: uid, i: f.index })), f.name);
+            } }, [icon('doc'), f.name + ' · ' + mailSize(f.size)]);
+          })));
+        }
+        if (m.html) {
+          // The message's own HTML, in a frame with no scripts and no access to
+          // this page. Pictures from other sites stay blocked by the page's
+          // policy, which also stops senders from seeing when it was opened.
+          var frame = h('iframe', { class: 'mail-frame', title: m.subject || 'mail', sandbox: 'allow-popups allow-popups-to-escape-sandbox' });
+          frame.srcdoc = '<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{font-family:system-ui,sans-serif;font-size:14px;line-height:1.6;color:#1b1917;background:#fff;margin:12px;word-wrap:break-word}img{max-width:100%;height:auto}</style>' + m.html;
+          frame.onload = function () {
+            try { frame.style.height = Math.min(4000, frame.contentDocument.documentElement.scrollHeight + 24) + 'px'; } catch (e) { frame.style.height = '70vh'; }
+          };
+          col.appendChild(frame);
+          col.appendChild(h('small', { class: 'hint', text: t('mailImagesBlocked') }));
+        } else {
+          col.appendChild(h('div', { class: 'mail-text', text: m.text || '' }));
+        }
+      }).catch(function (err) { clear(col); col.appendChild(h('p', { class: 'notice err', text: mailErr(err.code) })); });
+    }
+
+    function openCompose(m, mode) {
+      var box = current();
+      var veil = h('div', { class: 'veil', onclick: function (e) { if (e.target === veil) veil.remove(); } });
+      var note = h('div', { class: 'notice', hidden: true });
+      var addr = function (p) { return p.name ? p.name + ' <' + p.address + '>' : p.address; };
+      var mine = box.address.toLowerCase();
+      var toVal = '';
+      var ccVal = '';
+      var subj = '';
+      var text = '';
+      if (m && mode !== 'fwd') {
+        var replyTo = (m.replyTo && m.replyTo.length ? m.replyTo : m.from);
+        if (st.folder === 'sent') replyTo = m.to;
+        toVal = replyTo.map(addr).join(', ');
+        if (mode === 'all') {
+          ccVal = [].concat(m.to || [], m.cc || []).filter(function (p) {
+            return p.address.toLowerCase() !== mine && !replyTo.some(function (r) { return r.address === p.address; });
+          }).map(addr).join(', ');
+        }
+        subj = /^re:/i.test(m.subject || '') ? m.subject : 'Re: ' + (m.subject || '');
+      }
+      if (m && mode === 'fwd') subj = /^fwd?:/i.test(m.subject || '') ? m.subject : 'Fwd: ' + (m.subject || '');
+      if (m) {
+        var who = (m.from[0] || {});
+        text = '\n\n' + (mode === 'fwd' ? '---------- ' + t('mailFwdHead') + ' ----------\n' + t('mailFrom') + ': ' + addr(who) + '\n' + t('mailSubject') + ': ' + (m.subject || '') + '\n\n'
+          : (m.date ? fmtWhen(m.date) + ' ' : '') + addr(who) + ':\n') +
+          (mode === 'fwd' ? (m.text || '') : (m.text || '').split('\n').map(function (l) { return '> ' + l; }).join('\n'));
+      }
+      var to = h('input', { type: 'text', value: toVal, placeholder: 'name@example.com', autocomplete: 'off' });
+      var cc = h('input', { type: 'text', value: ccVal, autocomplete: 'off' });
+      var subject = h('input', { type: 'text', value: subj, maxlength: '300' });
+      var msg = h('textarea', { rows: '12', class: 'mail-compose-text' });
+      msg.value = text;
+      var files = h('input', { type: 'file', multiple: true });
+      var sendBtn = h('button', { class: 'btn primary', text: t('mailSend') });
+      sendBtn.onclick = function () {
+        if (!to.value.trim()) { note.hidden = false; note.className = 'notice err'; note.textContent = t('mailNeedTo'); to.focus(); return; }
+        var list = Array.prototype.slice.call(files.files || []);
+        var total = list.reduce(function (n, f) { return n + f.size; }, 0);
+        if (total > 3.5 * 1024 * 1024) { note.hidden = false; note.className = 'notice err'; note.textContent = t('mailTooBig'); return; }
+        sendBtn.disabled = true;
+        sendBtn.textContent = t('mailSending');
+        Promise.all(list.map(function (f) {
+          return new Promise(function (ok, no) {
+            var r = new FileReader();
+            r.onload = function () { ok({ name: f.name, type: f.type, data: String(r.result).split(',')[1] || '' }); };
+            r.onerror = no;
+            r.readAsDataURL(f);
+          });
+        })).then(function (attachments) {
+          return api('/api/notifications?do=mail-send', { method: 'POST', body: {
+            department: st.dept, to: to.value, cc: cc.value, subject: subject.value, text: msg.value,
+            attachments: attachments,
+            inReplyTo: m && mode !== 'fwd' ? m.messageId : null,
+            references: m && mode !== 'fwd' ? m.references : [],
+          } });
+        }).then(function () {
+          veil.remove();
+          mailToast(t('mailSent'));
+          if (st.folder === 'sent') draw();
+        }).catch(function (err) {
+          note.hidden = false; note.className = 'notice err';
+          note.textContent = mailErr(err.code) + (err.data && err.data.detail ? ' (' + err.data.detail + ')' : '');
+          sendBtn.disabled = false; sendBtn.textContent = t('mailSend');
+        });
+      };
+      var modal = h('div', { class: 'modal mail-compose', style: 'width:min(40rem,100%)' }, [
+        h('header', {}, [
+          h('h2', { text: m ? (mode === 'fwd' ? t('mailForward') : t('mailReply')) : t('mailCompose') }),
+          h('button', { class: 'btn ghost sm', text: '✕', onclick: function () { veil.remove(); } }),
+        ]),
+        h('div', { class: 'body' }, [
+          note,
+          h('p', { class: 'mail-from-line' }, [t('mailFrom') + ' ', h('b', { text: (box.fromName || box.name) + ' <' + box.address + '>' })]),
+          field(t('mailTo'), to),
+          field(t('mailCc'), cc),
+          field(t('mailSubject'), subject),
+          msg,
+          h('div', { class: 'field' }, [h('label', { text: t('mailAttach') }), files, h('small', { class: 'hint', text: t('mailAttachHint') })]),
+        ]),
+        h('footer', {}, [h('span', { class: 'grow' }), h('button', { class: 'btn', text: t('cancel'), onclick: function () { veil.remove(); } }), sendBtn]),
+      ]);
+      veil.appendChild(modal);
+      $('modal-root').appendChild(veil);
+      (toVal ? msg : to).focus();
+      if (toVal) { try { msg.setSelectionRange(0, 0); } catch (e) {} }
+    }
+
+    load();
+  }
+
+  function mailDate(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    var today = new Date();
+    if (d.toDateString() === today.toDateString()) {
+      return d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ });
+    }
+    return d.toLocaleDateString(S.lang === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short', timeZone: TZ });
+  }
+  function mailSize(n) {
+    if (n > 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+  function mailErr(code) {
+    var key = { MAIL_AUTH: 'mailErrAuth', MAIL_UNREACHABLE: 'mailErrReach', MAIL_KEY_MISSING: 'mailErrKey',
+      MAIL_TOO_BIG: 'mailTooBig', MAIL_NO_FOLDER: 'mailErrFolder', NOT_CONNECTED: 'mailNotConnected',
+      BAD_RECIPIENT: 'mailErrRecipient', NO_RECIPIENT: 'mailNeedTo', BAD_ADDRESS: 'mailErrAddress',
+      MISSING_FIELDS: 'mailErrMissing', FORBIDDEN: 'mailErrForbidden' }[code];
+    return key ? t(key) : (code === 'MAIL_FAILED' ? t('mailErrFailed') : errText(code));
+  }
+
+  /** Connecting a ฝ่าย's Gmail. Tested against the server before anything is saved. */
+  function openMailSetup(box, onSaved) {
+    var veil = h('div', { class: 'veil', onclick: function (e) { if (e.target === veil) veil.remove(); } });
+    var note = h('div', { class: 'notice', hidden: true });
+    var say = function (cls, text) { note.hidden = false; note.className = 'notice ' + cls; note.textContent = text; };
+    var address = h('input', { type: 'email', value: box.address || '', placeholder: 'xxx@chulafair.com' });
+    var fromName = h('input', { type: 'text', value: box.fromName || box.name, maxlength: '120' });
+    var provider = h('select', {}, [h('option', { value: 'gmail', text: 'Gmail' }), h('option', { value: 'other', text: t('mailOtherServer') })]);
+    var username = h('input', { type: 'email', value: box.username || '', placeholder: 'xxx@gmail.com', autocomplete: 'off' });
+    var password = h('input', { type: 'password', autocomplete: 'new-password', placeholder: box.connected ? t('mailKeepPassword') : 'abcd efgh ijkl mnop' });
+    var imapHost = h('input', { type: 'text', value: box.imapHost || '', placeholder: 'mail.example.com' });
+    var smtpHost = h('input', { type: 'text', value: box.smtpHost || '', placeholder: 'mail.example.com' });
+    var other = h('div', { class: 'two', hidden: true }, [field('IMAP (993)', imapHost), field('SMTP (465)', smtpHost)]);
+    provider.value = box.imapHost && box.imapHost !== 'imap.gmail.com' ? 'other' : 'gmail';
+    other.hidden = provider.value === 'gmail';
+    provider.onchange = function () { other.hidden = provider.value === 'gmail'; };
+
+    var saveBtn = h('button', { class: 'btn primary', text: t('mailTestSave') });
+    saveBtn.onclick = function () {
+      saveBtn.disabled = true; saveBtn.textContent = t('mailTesting');
+      api('/api/notifications?do=mail-setup', { method: 'POST', body: {
+        department: box.department, address: address.value, fromName: fromName.value,
+        preset: provider.value === 'gmail' ? 'gmail' : '',
+        imapHost: provider.value === 'gmail' ? '' : imapHost.value, smtpHost: provider.value === 'gmail' ? '' : smtpHost.value,
+        username: username.value, password: password.value,
+      } }).then(function () { veil.remove(); mailToast(t('mailConnected')); if (onSaved) onSaved(); })
+        .catch(function (err) {
+          say('err', mailErr(err.code) + (err.data && err.data.detail ? ' (' + err.data.detail + ')' : ''));
+          saveBtn.disabled = false; saveBtn.textContent = t('mailTestSave');
+        });
+    };
+    var dropBtn = box.connected ? h('button', { class: 'btn danger', text: t('mailDisconnect'), onclick: function () {
+      if (!confirm(t('mailDisconnectSure'))) return;
+      api('/api/notifications?do=mail-setup&dept=' + encodeURIComponent(box.department), { method: 'DELETE' })
+        .then(function () { veil.remove(); if (onSaved) onSaved(); }).catch(function (err) { say('err', mailErr(err.code)); });
+    } }) : null;
+
+    var steps = h('ol', { class: 'mail-steps' }, [1, 2, 3, 4].map(function (n) { return h('li', { text: t('mailStep' + n) }); }));
+    var modal = h('div', { class: 'modal', style: 'width:min(36rem,100%)' }, [
+      h('header', {}, [h('h2', { text: t('mailSetupTitle').replace('%s', box.name) }),
+        h('button', { class: 'btn ghost sm', text: '✕', onclick: function () { veil.remove(); } })]),
+      h('div', { class: 'body' }, [
+        note,
+        S.mailKeyReady === false ? h('div', { class: 'notice err', text: t('mailErrKey') }) : null,
+        h('details', { class: 'mail-how' }, [h('summary', { text: t('mailHow') }), steps,
+          h('a', { href: 'https://myaccount.google.com/apppasswords', target: '_blank', rel: 'noopener', text: t('mailAppPasswordLink') })]),
+        field(t('mailAddress'), address),
+        field(t('mailFromName'), fromName),
+        field(t('mailProvider'), provider),
+        other,
+        field(t('mailUsername'), username),
+        h('div', { class: 'field' }, [h('label', { text: t('mailPassword') }), password, h('small', { class: 'hint', text: t('mailPasswordHint') })]),
+      ]),
+      h('footer', {}, [dropBtn, h('span', { class: 'grow' }), h('button', { class: 'btn', text: t('cancel'), onclick: function () { veil.remove(); } }), saveBtn]),
+    ]);
+    veil.appendChild(modal);
+    $('modal-root').appendChild(veil);
+  }
+
+  /** A short "done" line at the bottom of the screen, read out by screen readers. */
+  function mailToast(text) {
+    var el = h('div', { class: 'mail-toast', role: 'status', text: text });
+    document.body.appendChild(el);
+    setTimeout(function () { el.remove(); }, 3200);
+  }
+
   function pageShelf(main) {
     var state = { nodes: [], mayAdd: false, maxDepth: 6, myDepartments: [] };
     var notice = h('div', { class: 'notice', hidden: true });

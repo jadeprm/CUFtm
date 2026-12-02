@@ -10294,5 +10294,109 @@ globalThis.fetch = realFetch3;
 if (beforeShort === undefined) delete process.env.SHORTLINK_URL;
 else process.env.SHORTLINK_URL = beforeShort;
 
+
+head('120. อีเมลฝ่าย: a unit mailbox, through its own Gmail');
+
+/**
+ * The mail server is faked: the code that talks IMAP and SMTP was run by hand
+ * against a local server (see lib/mailbox.js), and what matters here is who
+ * may do what, that the password never leaves the server, and that what is
+ * sent goes out as the unit's address.
+ */
+const { setMailDriver, sealSecret: sealMail } = await import('../lib/mailbox.js');
+const mailCalls = [];
+let mailFailNext = null;
+const fakeBox = {
+  async test(acc) { mailCalls.push(['test', acc]); if (mailFailNext) { const e = mailFailNext; mailFailNext = null; throw e; } return true; },
+  async list(acc, o) { mailCalls.push(['list', o]); return { total: 1, messages: [{ uid: 7, subject: 'ใบเสนอราคา', from: [{ name: 'Supplier', address: 'sales@supplier.test' }], to: [], date: '2026-12-01T03:00:00Z', seen: false, flagged: false, attachments: true, size: 1000 }] }; },
+  async read(acc, o) {
+    mailCalls.push(['read', o]);
+    return { subject: 'ใบเสนอราคา', from: { value: [{ name: 'Supplier', address: 'sales@supplier.test' }] }, to: { value: [{ address: 'content@chulafair.com' }] },
+      date: new Date('2026-12-01T03:00:00Z'), messageId: '<q1@supplier.test>', text: 'ราคาตามแนบ', html: '<p>ราคาตามแนบ</p>',
+      attachments: [{ filename: 'quote.pdf', contentType: 'application/pdf', size: 4, content: Buffer.from('%PDF') }] };
+  },
+  async send(acc, m) { mailCalls.push(['send', m, acc]); return { messageId: '<sent1@x>' }; },
+  async setSeen(acc, o) { mailCalls.push(['seen', o]); },
+  async trash(acc, o) { mailCalls.push(['trash', o]); },
+};
+setMailDriver(fakeBox);
+delete process.env.MAIL_SECRET_KEY;
+const keepCron = process.env.CRON_SECRET;
+delete process.env.CRON_SECRET;
+await sql`DELETE FROM mail_accounts`;
+await sql`UPDATE users SET is_head = true WHERE username = 'Kungking_HeadCon'`;
+await sql`INSERT INTO user_departments (username, department) VALUES ('Kungking_HeadCon', 'content') ON CONFLICT DO NOTHING`;
+await sql`DELETE FROM user_departments WHERE username = 'Ikkew_HeadOper1' AND department = 'content'`;
+
+const setupBody = { department: 'content', address: 'content@chulafair.com', fromName: 'ฝ่ายเนื้อหา',
+  preset: 'gmail', username: 'content.fair@gmail.com', password: 'abcd efgh ijkl mnop' };
+r = await call(notifApi, '/api/notifications?do=mail-setup', { method: 'POST', as: 'content', body: setupBody });
+ok('without an encryption key nothing is stored', r.status === 503 && r.data.error === 'MAIL_KEY_MISSING', JSON.stringify(r.data));
+
+process.env.MAIL_SECRET_KEY = 'test-mail-key';
+r = await call(notifApi, '/api/notifications?do=mail-setup', { method: 'POST', as: 'oper', body: setupBody });
+ok('another unit\'s head cannot connect this unit\'s mailbox', r.status === 403, String(r.status));
+
+mailFailNext = Object.assign(new Error('Invalid credentials (Failure)'), { authenticationFailed: true });
+r = await call(notifApi, '/api/notifications?do=mail-setup', { method: 'POST', as: 'content', body: setupBody });
+ok('a wrong app password is caught before anything is saved', r.status === 502 && r.data.error === 'MAIL_AUTH', JSON.stringify(r.data));
+ok('...and nothing was saved', (await sql`SELECT 1 FROM mail_accounts`).length === 0);
+
+r = await call(notifApi, '/api/notifications?do=mail-setup', { method: 'POST', as: 'content', body: setupBody });
+ok('the unit head connects it, tested first', r.status === 200 && mailCalls.some((c) => c[0] === 'test'), JSON.stringify(r.data));
+const tested = mailCalls.find((c) => c[0] === 'test' && c[1].password === 'abcdefghijklmnop');
+ok('...the app password without its spaces, on Gmail\'s servers',
+  tested && tested[1].imapHost === 'imap.gmail.com' && tested[1].smtpHost === 'smtp.gmail.com');
+const [mailStored] = await sql`SELECT secret_enc FROM mail_accounts WHERE department = 'content'`;
+ok('the password is stored encrypted, not as typed', mailStored && !mailStored.secret_enc.includes('abcd') && mailStored.secret_enc.startsWith('v1:'));
+
+r = await call(notifApi, '/api/notifications?do=mail-boxes', { as: 'content' });
+const contentBox = (r.data.boxes || []).find((b) => b.department === 'content');
+ok('the unit\'s mailbox is listed as connected', contentBox && contentBox.connected && contentBox.address === 'content@chulafair.com');
+ok('...and the password is never sent back', !JSON.stringify(r.data).includes('abcd') && !JSON.stringify(r.data).includes('secret'));
+
+r = await call(notifApi, '/api/notifications?do=mail-list&dept=content&folder=inbox', { as: 'content' });
+ok('a member reads the inbox', r.status === 200 && r.data.messages[0].subject === 'ใบเสนอราคา', JSON.stringify(r.data).slice(0, 120));
+r = await call(notifApi, '/api/notifications?do=mail-list&dept=content&folder=inbox', { as: 'oper' });
+ok('somebody outside the unit cannot', r.status === 403, String(r.status));
+r = await call(notifApi, '/api/notifications?do=mail-list&dept=content', { as: 'admin' });
+ok('an admin can', r.status === 200);
+
+r = await call(notifApi, '/api/notifications?do=mail-read&dept=content&folder=inbox&uid=7', { as: 'content' });
+ok('a message opens with its attachments listed', r.status === 200 && r.data.message.attachments[0].name === 'quote.pdf'
+  && r.data.message.messageId === '<q1@supplier.test>', JSON.stringify(r.data).slice(0, 160));
+
+r = await call(notifApi, '/api/notifications?do=mail-send', { method: 'POST', as: 'content', body: {
+  department: 'content', to: 'Supplier <sales@supplier.test>, bad-address', subject: 'Re: ใบเสนอราคา', text: 'ได้รับแล้วค่ะ' } });
+ok('a bad recipient is refused before anything is sent', r.status === 400 && r.data.error === 'BAD_RECIPIENT', JSON.stringify(r.data));
+r = await call(notifApi, '/api/notifications?do=mail-send', { method: 'POST', as: 'content', body: {
+  department: 'content', to: 'Supplier <sales@supplier.test>', subject: 'Re: ใบเสนอราคา', text: 'ได้รับแล้วค่ะ',
+  inReplyTo: '<q1@supplier.test>', references: [], attachments: [{ name: 'a.txt', type: 'text/plain', data: Buffer.from('hi').toString('base64') }] } });
+const sentMail = mailCalls.filter((c) => c[0] === 'send').slice(-1)[0];
+ok('a reply goes out', r.status === 200 && Boolean(sentMail), JSON.stringify(r.data));
+ok('...from the unit\'s own address and name', sentMail && sentMail[1].from.address === 'content@chulafair.com' && sentMail[1].from.name === 'ฝ่ายเนื้อหา');
+ok('...threaded under the message it answers', sentMail && sentMail[1].inReplyTo === '<q1@supplier.test>');
+ok('...with its attachment', sentMail && sentMail[1].attachments[0].filename === 'a.txt' && sentMail[1].attachments[0].content.toString() === 'hi');
+ok('...and saying who in the unit sent it', sentMail && sentMail[1].headers['X-CUFTM-Sender'] === 'Kungking_HeadCon');
+r = await call(notifApi, '/api/notifications?do=mail-send', { method: 'POST', as: 'oper', body: { department: 'content', to: 'x@y.test', text: 'x' } });
+ok('somebody outside the unit cannot send as it', r.status === 403);
+
+r = await call(notifApi, '/api/notifications?do=mail-trash', { method: 'POST', as: 'content', body: { department: 'content', folder: 'inbox', uid: 7 } });
+ok('a message can be moved to the bin', r.status === 200 && mailCalls.some((c) => c[0] === 'trash' && c[1].uid === 7));
+
+// A different key cannot open what was sealed with this one.
+const sealedHere = sealMail('x');
+process.env.MAIL_SECRET_KEY = 'another-key';
+r = await call(notifApi, '/api/notifications?do=mail-list&dept=content', { as: 'content' });
+ok('a changed key fails loudly rather than reading garbage', r.status === 502, String(r.status));
+process.env.MAIL_SECRET_KEY = 'test-mail-key';
+void sealedHere;
+
+r = await call(notifApi, '/api/notifications?do=mail-setup&dept=content', { method: 'DELETE', as: 'content' });
+ok('the unit head can disconnect it', r.status === 200 && (await sql`SELECT 1 FROM mail_accounts`).length === 0);
+
+setMailDriver(null);
+if (keepCron !== undefined) process.env.CRON_SECRET = keepCron;
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

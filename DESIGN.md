@@ -78,3 +78,4 @@ The same world, built in Flex. Bubbles are white paper. The header holds a memo 
 - **Sign-in.** The paper card has the plum rail across its top with the mark and the name, so the brand is present before anyone signs in.
 - **Fallback page and emails.** These use the same tokens inline, a memo row (name · `/s/code` in mono), 6px radius and no shadow.
 - **Control panel.** The six figures are one ruled strip with numbers in Plex Mono, like the home KPIs.
+- **อีเมลฝ่าย.** One ruled sheet: the list on the left (a dot marks unread, sender in 600, time in Plex Mono) and the letter on the right, opening with a From / To / Date grid like the memo header. The message's own HTML renders in a sandboxed frame on white paper in both themes, because mail is written for white. On a phone the list and the letter take turns full-width.
