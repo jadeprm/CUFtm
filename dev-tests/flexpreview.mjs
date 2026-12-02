@@ -1,7 +1,7 @@
 /** Renders Flex JSON as HTML, approximately, so a card can be looked at without LINE. */
 import { chromium } from 'playwright';
 import { quietGuide } from './quiet.mjs';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 const { taskCard, eventCard, meetingCard } = await import('../lib/linecards.js');
 const today = '2026-10-08';
 const names = { Jade_Pres: 'เจด', Kungking_HeadCon: 'กุ๊งกิ๊ง', Totti_HeadOp: 'ต๊อดติ', Yam_HeadSpon: 'แยม', Pin_Sec: 'ปิ่น', New_UnitCon: 'นิว' };
@@ -63,6 +63,13 @@ function r(n, parentLayout) {
 }
 const bubble = (b) => `<div style="width:300px;flex:none;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.15);font-family:'IBM Plex Sans Thai',system-ui,sans-serif">
   ${r(b.header, 'vertical')}${b.body ? r(b.body, 'vertical') : ''}${b.footer ? r(b.footer, 'vertical') : ''}</div>`;
+// node dev-tests/flexpreview.mjs messages.json  → previews those messages instead
+if (process.argv[2]) {
+  const msgs = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+  cards.length = 0;
+  for (const m of msgs) { const c = m.contents || m; (c.type === 'carousel' ? c.contents : [c]).forEach((x) => cards.push(x)); }
+}
+mkdirSync('/tmp/claude-0/flexprev', { recursive: true });
 const html = `<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;700&display=swap"></head>
 <body style="margin:0;padding:20px;background:#8cabd9;display:flex;gap:16px;align-items:flex-start">${cards.map(bubble).join('')}</body></html>`;
 writeFileSync('/tmp/claude-0/flexprev/cards.html', html);

@@ -2326,78 +2326,74 @@ await lineApi(lineHook(sayToBot('Uwiz', r.data.code)));
 
 const say = async (t) => { await lineApi(lineHook(sayToBot('Uwiz', t))); return lastReply(); };
 
+const press = async (data, params) => {
+  await lineApi(lineHook([{ type: 'postback', replyToken: 'rt_' + Math.random().toString(36).slice(2),
+    source: { type: 'user', userId: 'Uwiz' }, postback: { data, ...(params ? { params } : {}) } }]));
+  return lastReply();
+};
+const lastCard = () => (lineSent.filter((m) => m.kind === 'reply').slice(-1)[0]?.flex || [])[0] || null;
+const nextYear = new Date().getFullYear() + 1;
+
 let out = await say('เพิ่มงาน');
-ok('the menu button starts the wizard', out.includes('ขั้นที่ 1/11') && out.includes('ชื่องาน'), out.split('\n')[0]);
+ok('the menu button asks for the name, and only the name', out.includes('พิมพ์ชื่องาน'), out.split('\n')[0]);
 
 out = await say('เตรียมเวทีกลาง');
-ok('...then asks for details', out.includes('ขั้นที่ 2/11'), out.split('\n')[0]);
-ok('...quoting the title back', out.includes('เตรียมเวทีกลาง'));
+ok('...and answers with one draft card, already filled in',
+  out.includes('ร่างงานใหม่') && out.includes('เตรียมเวทีกลาง') && out.includes('สร้างงาน'), out.slice(0, 80));
+ok('...due in a week unless changed', out.includes('อีก 7 วัน'), out.replace(/\n/g, ' | ').slice(0, 160));
+ok('...with the asker as the person responsible', !out.includes('ยังไม่มี') && out.includes('ผู้รับผิดชอบ'));
+ok('the draft card is one LINE will accept', flexProblems(lastCard()).length === 0,
+  flexProblems(lastCard()).slice(0, 3).join(' | '));
+ok('...its date opens LINE\'s own calendar, not a question',
+  JSON.stringify(lastCard()).includes('"datetimepicker"'));
 
-out = await say('ข้าม');
-ok('optional steps can be skipped', out.includes('ขั้นที่ 3/11') && out.includes('กำหนดส่ง'), out.split('\n')[0]);
+out = await press('draft:due', { date: `${nextYear}-11-20` });
+ok('a date picked on the calendar lands on the card', out.includes('20 พ.ย.'), out.replace(/\n/g, ' | ').slice(0, 160));
+out = await press('draft:time', { time: '18:00' });
+ok('...and so does a time', out.includes('18:00'));
+
+out = await press('draft:people:0');
+ok('the people row opens a list to tick', out.includes('เลือกผู้รับผิดชอบ') &&
+  /Kungking|Kaew|Gorn|กุ๊งกิ๊ง|แก้ว|กร|ต๊อดติ/.test(out), out.slice(0, 80));
+ok('...that LINE will accept', flexProblems(lastCard()).length === 0, flexProblems(lastCard()).slice(0, 3).join(' | '));
+out = await say('กุ๊งกิ๊ง');
+ok('...and a typed nickname is found too', out.includes('เพิ่ม') && /กุ๊งกิ๊ง|Kungking/.test(out), out.replace(/\n/g, ' | ').slice(0, 200));
+
+out = await press('draft:prio:high');
+ok('priority is a tap', out.includes('ร่างงานใหม่'));
+out = await press('draft:dept');
+ok('the department row lists departments to tap', out.includes('เลือกฝ่าย'), out.slice(0, 60));
+out = await press('draft:dept:content');
+ok('...and the choice shows on the card', out.includes('ฝ่ายเนื้อหา'), out.slice(0, 120));
+
+out = await say('จัดไฟ เสียง และป้ายหน้างาน');
+ok('anything else typed becomes the description', out.includes('จัดไฟ เสียง และป้ายหน้างาน'));
 
 out = await say('วันที่มั่วซั่ว');
-ok('a date it cannot read is explained, not swallowed',
-  out.includes('ไม่เข้าใจวันที่') && out.includes('ขั้นที่ 3/11'), out.split('\n')[0]);
-
-out = await say('20/11');
-ok('...and a good one moves on', out.includes('ขั้นที่ 4/11') && out.includes('เวลา'), out.split('\n')[0]);
-
-out = await say('18:00');
-ok('the time step leads to people', out.includes('ขั้นที่ 5/11') && out.includes('ผู้รับผิดชอบ'), out.split('\n')[0]);
-ok('...offering real names to tap as buttons',
-  lastButtons().some((l) => /Kungking|Kaew|Gorn|กุ๊งกิ๊ง|แก้ว|กร|ต๊อดติ/.test(l)),
-  lastButtons().join(' / '));
-
-out = await say('ฉันเอง');
-ok('picking myself keeps the list open for more', out.includes('เลือกแล้ว'), out.split('\n')[2] || '');
-
-out = await say('กุ๊งกิ๊ง');
-ok('...and a typed nickname is found too', out.includes('เลือกแล้ว') && /กุ๊งกิ๊ง|Kungking/.test(out));
-
-out = await say('✓ เลือกเสร็จแล้ว');
-ok('finishing the people step asks about departments', out.includes('ขั้นที่ 6/11'), out.split('\n')[0]);
-
-out = await say('เฉพาะหัวหน้าฝ่าย');
-ok('...then which department', out.includes('ขั้นที่ 7/11'), out.split('\n')[0]);
-
-out = await say('ฝ่ายเนื้อหา');
-ok('...then the section inside it', out.includes('ขั้นที่ 8/11') && out.includes('หน่วยย่อย'), out.split('\n')[0]);
-ok('...listing that department\'s own sections as buttons',
-  lastButtons().includes('Stage'), lastButtons().join(' / '));
-
-out = await say('Stage');
-ok('then priority', out.includes('ขั้นที่ 9/11'), out.split('\n')[0]);
-out = await say('ด่วน');
-ok('then status', out.includes('ขั้นที่ 10/11'), out.split('\n')[0]);
-out = await say('กำลังทำ');
-ok('then reminders', out.includes('ขั้นที่ 11/11'), out.split('\n')[0]);
-out = await say('7 วัน + 1 วัน + วันครบกำหนด');
-ok('then a summary before anything is saved', out.includes('ตรวจสอบก่อนบันทึก'), out.split('\n')[0]);
-ok('...showing every answer back',
-  out.includes('เตรียมเวทีกลาง') && out.includes('ด่วน') && out.includes('Stage') && out.includes('พ.ย.'),
-  out.replace(/\n/g, ' | ').slice(0, 200));
+ok('words that are not a date are not swallowed as one', !out.includes('เลยกำหนด'), out.slice(0, 80));
 
 r = await call(tasksApi, '/api/tasks', { as: 'admin' });
 ok('nothing is written until it is confirmed',
   !r.data.tasks.find((t) => t.title === 'เตรียมเวทีกลาง'));
 
-out = await say('✓ บันทึกงาน');
-ok('confirming saves it', out.includes('บันทึกงานแล้ว'), out.split('\n')[0]);
+out = await press('draft:save');
+ok('สร้างงาน saves it', out.includes('บันทึกงานแล้ว'), out.split('\n')[0]);
 
 r = await call(tasksApi, '/api/tasks', { as: 'admin' });
 const wiz = r.data.tasks.find((t) => t.title === 'เตรียมเวทีกลาง');
 ok('the task really exists', Boolean(wiz));
-ok('...with the date from step 3', wiz?.dueDate?.endsWith('-11-20'), wiz?.dueDate);
-ok('...the time from step 4', wiz?.dueTime === '18:00', wiz?.dueTime);
-ok('...the people from step 5', (wiz?.assignees || []).includes('Jade_Pres') &&
+ok('...with the date from the calendar', wiz?.dueDate === `${nextYear}-11-20`, wiz?.dueDate);
+ok('...the time', wiz?.dueTime === '18:00', wiz?.dueTime);
+ok('...both people', (wiz?.assignees || []).includes('Jade_Pres') &&
   (wiz?.assignees || []).includes('Kungking_HeadCon'), (wiz?.assignees || []).join(','));
-ok('...the department from step 7', wiz?.department === 'content', wiz?.department);
-ok('...the section from step 8', wiz?.unit === 'Stage', wiz?.unit);
-ok('...the priority from step 9', wiz?.priority === 'high', wiz?.priority);
-ok('...the status from step 10', wiz?.status === 'doing', wiz?.status);
-ok('...and the reminders from step 11', (wiz?.notify || []).join(',') === '7d,24h,due',
+ok('...the department', wiz?.department === 'content', wiz?.department);
+ok('...the priority', wiz?.priority === 'high', wiz?.priority);
+ok('...the description', (wiz?.description || '').includes('จัดไฟ'), wiz?.description);
+ok('...and the usual reminders', (wiz?.notify || []).join(',') === '7d,24h,due',
   (wiz?.notify || []).join(','));
+
+out = await press('draft:save');
+ok('a button on a card already saved says so, and saves nothing twice', out.includes('ปิดไปแล้ว'), out.split('\n')[0]);
 
 head('36. LINE: no path loops, every path ends');
 
@@ -2421,8 +2417,12 @@ ok('cancelling at the first question works', out.includes('ยกเลิกแ
 // While in a flow, a command word is treated as the answer, not a command.
 await say('เพิ่มงาน');
 out = await say('วันนี้');
-ok('a command word typed mid-flow is taken as the answer', out.includes('ขั้นที่ 2/11'), out.split('\n')[0]);
-await say('ยกเลิก');
+ok('a command word typed mid-flow is taken as the answer', out.includes('ร่างงานใหม่') && out.includes('วันนี้'), out.split('\n')[0]);
+// ...but a rich-menu tap always means the button, and drops the draft.
+out = await press('menu:ตรวจสอบงาน');
+ok('a rich-menu tap mid-draft runs that button', out.includes('ต้องการดูอะไร'), out.split('\n')[0]);
+out = await press('draft:save');
+ok('...and the abandoned draft is not saved later', out.includes('ปิดไปแล้ว'), out.split('\n')[0]);
 
 // จบ always closes down, from anywhere.
 out = await say('จบ');
@@ -2475,8 +2475,11 @@ ok('...at a size LINE accepts', menuMade.size.width === 2500 && menuMade.size.he
   JSON.stringify(menuMade.size));
 ok('...with six buttons, two rows of three', menuMade.areas.length === 6, String(menuMade.areas.length));
 ok('...labelled as asked, meetings and events included',
-  menuMade.areas.map((a) => a.action.text).join(' / ') === 'เพิ่มงาน / ตรวจสอบงาน / จัดการงาน / ประชุม / กิจกรรม / เอกสาร',
-  menuMade.areas.map((a) => a.action.text).join(' / '));
+  menuMade.areas.map((a) => a.action.displayText).join(' / ') === 'เพิ่มงาน / ตรวจสอบงาน / จัดการงาน / ประชุม / กิจกรรม / เอกสาร',
+  menuMade.areas.map((a) => a.action.displayText).join(' / '));
+ok('...as postbacks, so a tap means the button even mid-conversation',
+  menuMade.areas.every((a) => a.action.type === 'postback' && a.action.data === `menu:${a.action.displayText}`),
+  JSON.stringify(menuMade.areas[0].action));
 
 // The regions must tile the whole picture with no gap and no overlap.
 const xs = menuMade.areas.map((a) => a.bounds);
@@ -2508,14 +2511,13 @@ ok('installing again removes the old one first',
   JSON.stringify(lineSent.map((m) => m.kind)));
 
 // And the buttons it sends really do drive the flows.
-const menuWords = menuMade.areas.map((a) => a.action.text);
+const menuData = menuMade.areas.map((a) => a.action.data);
 lineSent.length = 0;
-await lineApi(lineHook(sayToBot('Uwiz', menuWords[0])));
-ok('tapping the first button starts the wizard', lastReply().includes('ขั้นที่ 1/11'), lastReply().split('\n')[0]);
-await lineApi(lineHook(sayToBot('Uwiz', 'ยกเลิก')));
-await lineApi(lineHook(sayToBot('Uwiz', menuWords[1])));
+await press(menuData[0]);
+ok('tapping the first button starts a new task', lastReply().includes('พิมพ์ชื่องาน'), lastReply().split('\n')[0]);
+await press(menuData[1]);
 ok('the second opens the view menu', lastReply().includes('ต้องการดูอะไร'), lastReply().split('\n')[0]);
-await lineApi(lineHook(sayToBot('Uwiz', menuWords[2])));
+await press(menuData[2]);
 ok('the third opens managing',
   lastReply().includes('เลือกงานที่ต้องการแก้') || lastReply().includes('ไม่มีงานที่ต้องจัดการ'),
   lastReply().split('\n')[0]);
@@ -2533,9 +2535,8 @@ lineSent.length = 0;
 const toExercise = [
   'ช่วยเหลือ', 'งาน', 'วันนี้', 'สัปดาห์นี้', 'เลยกำหนด', 'กิจกรรม',
   'ตรวจสอบงาน', 'จัดการงาน', '1', 'เสร็จแล้ว',
-  'เพิ่มงาน', 'งานตรวจการขึ้นบรรทัด', 'ข้าม', 'ไม่ใช่วันที่', 'พรุ่งนี้',
-  '09:00', 'ฉันเอง', '✓ เลือกเสร็จแล้ว', 'ไม่ต้องแท็กฝ่าย',
-  'ด่วน', 'กำลังทำ', 'เฉพาะวันครบกำหนด', '✓ บันทึกงาน',
+  'เพิ่มงาน', 'งานตรวจการขึ้นบรรทัด', 'ไม่ใช่วันที่', 'พรุ่งนี้',
+  '09:00', 'กุ๊งกิ๊ง', 'สร้างงาน',
   'จัดการงาน', '1', 'ลบงานนี้', 'ไม่ลบ', 'จบ',
 ];
 for (const line of toExercise) await lineApi(lineHook(sayToBot('Uwiz', line)));
@@ -2588,9 +2589,7 @@ ok('...and says what the website is for',
 await lineApi(lineHook(sayToBot('Uwiz', 'จบ')));
 
 // A task made through the wizard links to itself when saved.
-const walk = ['เพิ่มงาน', 'งานที่มีลิงก์', 'ข้าม', 'พรุ่งนี้', 'ข้าม', 'ฉันเอง',
-              '✓ เลือกเสร็จแล้ว', 'ไม่ต้องแท็กฝ่าย', 'ปกติ', 'ยังไม่เริ่ม',
-              'เฉพาะวันครบกำหนด', '✓ บันทึกงาน'];
+const walk = ['เพิ่มงาน', 'งานที่มีลิงก์', 'พรุ่งนี้', 'สร้างงาน'];
 for (const w of walk) await lineApi(lineHook(sayToBot('Uwiz', w)));
 const saved = lastReply();
 ok('a newly saved task links to itself', /\/#\/t\/t_/.test(saved), saved.split('\n').slice(-1)[0]);
@@ -5811,6 +5810,22 @@ await sql`INSERT INTO line_links (line_user_id, username, display_name)
 await lineApi(lineHook(pressOnBot('Ucard3', `task:status:${cardTask.id}:done`)));
 const still = await sql`SELECT status FROM tasks WHERE id = ${cardTask.id}`;
 ok('a forged button press from somebody not allowed changes nothing', still[0].status === 'review', still[0].status);
+
+// เลื่อนกำหนด: LINE's calendar on the card, the picked date sent in params.
+await lineApi(lineHook(pressOnBot('Ucard1', `open:task:${cardTask.id}`)));
+ok('an open task card offers เลื่อนกำหนด on LINE\'s own calendar',
+  JSON.stringify(lastFlex() || {}).includes(`"data":"task:due:${cardTask.id}"`) &&
+  JSON.stringify(lastFlex() || {}).includes('"datetimepicker"'));
+const movedTo = `${new Date().getFullYear() + 1}-01-15`;
+await lineApi(lineHook([{ ...pressOnBot('Ucard1', `task:due:${cardTask.id}`)[0],
+  postback: { data: `task:due:${cardTask.id}`, params: { date: movedTo } } }]));
+let dueNow = await sql`SELECT due_date::text AS d FROM tasks WHERE id = ${cardTask.id}`;
+ok('...and picking a date moves the task', dueNow[0].d === movedTo, dueNow[0].d);
+ok('...answering with the card itself', lastReply().includes('15 ม.ค.'), lastReply().slice(0, 80));
+await lineApi(lineHook([{ ...pressOnBot('Ucard3', `task:due:${cardTask.id}`)[0],
+  postback: { data: `task:due:${cardTask.id}`, params: { date: '2030-01-01' } } }]));
+dueNow = await sql`SELECT due_date::text AS d FROM tasks WHERE id = ${cardTask.id}`;
+ok('...but not for somebody who is not on it', dueNow[0].d === movedTo, dueNow[0].d);
 
 // ---- my progress ----
 await lineApi(lineHook(sayToBot('Ucard1', 'ความคืบหน้า')));

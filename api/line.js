@@ -25,6 +25,7 @@ import { taskCard, eventCard, meetingCard, fitCarousel } from '../lib/linecards.
 import { assembleMeetings } from '../lib/meetingstore.js';
 import { canSeeMeeting, canReply as meetingOpenForReplies } from '../lib/meeting.js';
 import { isSecretary } from '../lib/approval.js';
+import { newDraft, applyTap, applyText, draftMessage } from '../lib/linedraft.js';
 
 /**
  * The LINE Official Account.
@@ -326,7 +327,7 @@ async function handleEvent(sql, event) {
   if (!isPostback && (event.type !== 'message' || event.message?.type !== 'text')) return;
 
   const body = isPostback
-    ? fromPostback(event.postback?.data)
+    ? fromPostback(event.postback?.data, event.postback?.params)
     : String(event.message.text || '').trim();
   if (!body) return;
   const [link] = await sql`
@@ -352,6 +353,16 @@ async function handleEvent(sql, event) {
    * words that break out are the ones that end the conversation, which the
    * flow handles itself.
    */
+  /**
+   * A rich-menu button always means what it says, even half-way through
+   * something else: the menu is how people get out of a conversation they
+   * have lost track of. It drops whatever was in progress and runs the button.
+   */
+  if (body.startsWith('#menu ')) {
+    await clearFlow(sql, lineUserId);
+    return reply(token, await run(sql, me, lineUserId, body.slice(6)));
+  }
+
   const flow = await activeFlow(sql, lineUserId);
   if (flow) return reply(token, await step(sql, me, lineUserId, flow, body));
 
@@ -364,8 +375,21 @@ async function handleEvent(sql, event) {
  * Rejecting is the exception: it needs a reason, and a button cannot carry one
  * somebody has not written yet, so the button asks for it instead of doing it.
  */
-function fromPostback(data) {
-  const [kind, verb, id, extra] = String(data || '').split(':');
+function fromPostback(data, params = {}) {
+  const raw = String(data || '');
+  const [kind, verb, id, extra] = raw.split(':');
+  /** The rich menu: the button's own word, run as if typed. */
+  if (kind === 'menu' && verb) return `#menu ${raw.slice(5)}`;
+  /**
+   * A row on the draft card. The date and time pickers send what was picked
+   * in params, not in data, so it is folded in here.
+   */
+  if (kind === 'draft' && verb) {
+    const picked = params?.date || params?.time || raw.split(':').slice(2).join(':');
+    return `#draft ${verb}${picked ? ' ' + picked : ''}`;
+  }
+  /** เลื่อนกำหนด on a task card: LINE's own calendar, then the new date. */
+  if (kind === 'task' && verb === 'due' && id && params?.date) return `#task-due ${id} ${params.date}`;
   /**
    * Buttons on task, event and meeting cards. They become '#…' commands — a
    * form nobody types by accident — and go through the same permission checks
@@ -799,7 +823,7 @@ async function openDoc(sql, me, lineUserId, rest) {
       comment: p.comment,
     })),
     actions: mayAct ? [
-      { label: 'อนุมัติ', style: 'primary', colour: '#15803D',
+      { label: 'อนุมัติ', style: 'primary', colour: '#C8306F',
         data: `doc:approve:${doc.id}`, say: 'อนุมัติเอกสารนี้' },
       { label: 'ตีกลับ', style: 'secondary',
         data: `doc:reject:${doc.id}`, say: 'ขอตีกลับเอกสารนี้' },
@@ -1057,6 +1081,24 @@ async function cardAction(sql, me, lineUserId, typed, today) {
       taskCard(fresh, { today, names, canMove: true, link: taskLink(fresh.id), me: me.username }), MENU);
   }
 
+  /** เลื่อนกำหนด: the date LINE's calendar returned for this task. */
+  if (verb === 'task-due') {
+    const task = (await assembled(sql)).find((t) => t.id === a);
+    if (!task || !canSeeTask(me, task)) return text('ไม่พบงานนี้แล้วค่ะ', MENU);
+    if (!canSetStatus(me, task)) return text(`ไม่มีสิทธิ์เลื่อนกำหนดงาน "${task.title}" ค่ะ`, MENU);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(b || '')) return text('ไม่เข้าใจวันที่ค่ะ', MENU);
+    await sql`UPDATE tasks SET due_date = ${b}, updated_at = now() WHERE id = ${task.id}`;
+    const fresh = (await assembled(sql)).find((t) => t.id === task.id);
+    const names = await nameMap(sql);
+    return flex(`${task.title} → กำหนดส่ง ${sayDate(b, today)}`,
+      taskCard(fresh, { today, names, canMove: true, link: taskLink(fresh.id), me: me.username }), MENU);
+  }
+
+  /** A button on a draft card that is no longer open (saved, cancelled or a day old). */
+  if (verb === 'draft') {
+    return text('การ์ดร่างนี้ปิดไปแล้วค่ะ กด "เพิ่มงาน" เพื่อเริ่มใหม่', MENU);
+  }
+
   if (verb === 'task-pick') {
     const task = (await assembled(sql)).find((t) => t.id === a);
     if (!task || !canSeeTask(me, task) || !canSetStatus(me, task)) return text('เปลี่ยนสถานะงานนี้ไม่ได้ค่ะ', MENU);
@@ -1280,12 +1322,49 @@ const asPeople = (rows) => rows.map((r) => ({
     : (() => { try { return JSON.parse(r.depts); } catch { return []; } })(),
 }));
 
-async function startAdd(sql, me, lineUserId) {
-  const draft = {};
-  await saveFlow(sql, lineUserId, 'add', FIRST_STEP, draft);
+/**
+ * Adding a task starts with one question, the name. Everything else arrives
+ * already filled in on the draft card that comes back, and is changed by
+ * tapping (see lib/linedraft.js).
+ */
+async function startAdd(sql, me, lineUserId, title = '') {
+  const draft = newDraft(me, todayIso());
+  if (title) {
+    draft.title = title.slice(0, 200);
+    await saveFlow(sql, lineUserId, 'draft', 'card', draft);
+    const people = asPeople(await roster(sql));
+    return draftMessage({ draft, view: 'card' }, { me, people, today: todayIso() });
+  }
+  await saveFlow(sql, lineUserId, 'draft', 'title', draft);
+  return text('เพิ่มงาน — พิมพ์ชื่องานส่งมาได้เลยค่ะ\nเช่น ทำโปสเตอร์รับสมัครสตาฟ\n\nส่วนอื่น (กำหนดส่ง คนรับผิดชอบ ฝ่าย) จะเติมให้ก่อน แล้วแตะแก้บนการ์ดได้ค่ะ', ['ยกเลิก']);
+}
+
+/** One tap or one message while a draft card is open. */
+async function draftStep(sql, me, lineUserId, state, body) {
+  const today = todayIso();
   const people = asPeople(await roster(sql));
-  const q = ask(FIRST_STEP, draft, { me, people });
-  return text(q.text, q.labels);
+  const context = { me, people, today };
+  let result;
+  if (body.startsWith('#draft ')) {
+    const [, verb, ...rest] = body.split(' ');
+    result = applyTap(state.draft, verb, rest.join(' '), context);
+  } else if (body.startsWith('#')) {
+    // A button on some other card: do that, and keep the draft where it is.
+    return run(sql, me, lineUserId, body);
+  } else {
+    result = applyText(state.draft, body, context);
+  }
+  if (result.cancel) {
+    await clearFlow(sql, lineUserId);
+    return text('ยกเลิกแล้วค่ะ ไม่ได้บันทึกอะไร\nกดปุ่มด้านล่างจอเมื่อต้องการเริ่มใหม่', []);
+  }
+  if (!result.draft.title) {
+    await saveFlow(sql, lineUserId, 'draft', 'title', result.draft);
+    return text('ยังไม่มีชื่องานค่ะ พิมพ์ชื่องานส่งมาก่อนนะคะ', ['ยกเลิก']);
+  }
+  if (result.save) return saveDraft(sql, me, lineUserId, result.draft, people);
+  await saveFlow(sql, lineUserId, 'draft', 'card', result.draft);
+  return draftMessage(result, context);
 }
 
 /**
@@ -1300,6 +1379,7 @@ async function step(sql, me, lineUserId, state, body) {
   const context = { me, people };
 
   if (state.flow === 'manage') return manageStep(sql, me, lineUserId, state, body);
+  if (state.flow === 'draft') return draftStep(sql, me, lineUserId, state, body);
 
   /**
    * Waiting for the reason behind a ตีกลับ.
@@ -1354,7 +1434,7 @@ async function saveDraft(sql, me, lineUserId, draft, people) {
     return text('ไม่มีชื่องาน จึงบันทึกไม่ได้ค่ะ', []);
   }
 
-  const department = draft.scope === 'none' ? (me.department || null) : (draft.department || me.department || null);
+  const department = draft.department || me.department || null;
   if (department && !canPostTo(me, department)) {
     await clearFlow(sql, lineUserId);
     return text(`ไม่มีสิทธิ์สร้างงานในฝ่ายนี้ค่ะ`, []);
@@ -1401,7 +1481,7 @@ async function saveDraft(sql, me, lineUserId, draft, people) {
   });
   const link = taskLink(id);
   return text([
-    '✓ บันทึกงานแล้วค่ะ',
+    'บันทึกงานแล้วค่ะ',
     '',
     draft.title,
     draft.dueDate ? `กำหนดส่ง ${sayDate(draft.dueDate)}${draft.dueTime ? ` ${draft.dueTime} น.` : ''}` : 'ไม่มีกำหนดส่ง',
