@@ -11,6 +11,12 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-04 (a) — immediate Google Drive archive on signing/sending & meeting-paper sweep · version `2026-12-04a`
+
+* **Immediate document Drive archiving (`lib/docarchive.js`, `api/documents.js`, `api/cron.js`).** Signing completion (`approve`, `extAct` reaching `secretary` or `done`) now uploads the signed PDF (and editable `source` if present) straight to Google Drive immediately; `moveMark` re-uploads if shifted before send; `markSent` (and `stage === 'done'`) verifies the Drive copy via `archiveHolds` and purges `doc_files` immediately (`DOC_ARCHIVE_DAYS` default changed from `3` to `0`, still overridable via env).
+* **Meeting papers (`lib/meetingstore.js`, `lib/docarchive.js`, `api/cron.js`).** New uploads continue going straight to Drive with immediate `bytes = NULL`; added `archivePendingMeetingFiles()` in hourly cron to automatically sweep any papers previously left in Postgres when Drive was offline or unlinked.
+* **Health & UI (`api/users.js`, `public/app.js`, `public/i18n.js`, `public/i18n-en.js`).** Updated `archiveGraceDays` default to `0` and added `healthDriveFlowNow` copy for immediate purge.
+
 ## 2026-11-27 (f) — signing upgrade phase 5: SHA-256 audit trail, appended Thai history page, openDoc timeline · version `2026-11-27f`
 
 Fifth and final phase of the document-signing upgrade (`E1`–`E4`):

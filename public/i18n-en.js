@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-02c';
+window.STRINGS_EN_VERSION = '2026-12-04a';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -107,6 +107,7 @@ Object.assign(window.STRINGS, {
     healthDrive: 'Documents are archived to Google Drive — folder "%f"',
     healthDrivePinned: 'Documents are archived to Google Drive — into the folder you pinned',
     healthDriveFlow: '%a archived · %w waiting · the database copy is deleted %g days after Drive confirms it',
+    healthDriveFlowNow: '%a archived · %w waiting · the database copy is deleted immediately after Drive confirms it',
     healthDriveOff: 'Google Drive is not connected — every PDF stays in the database forever',
     healthDrivePartial: 'Google Drive is only half set up — something is missing, so nothing is being archived',
     healthPdfHeld: 'PDFs held in the database right now: %s (%n documents)',

@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-02c';
+window.STRINGS_VERSION = '2026-12-04a';
 
 window.STRINGS = {
   th: {
@@ -119,6 +119,7 @@ window.STRINGS = {
     healthDrive: 'เก็บเอกสารเข้า Google Drive แล้ว — โฟลเดอร์ "%f"',
     healthDrivePinned: 'เก็บเอกสารเข้า Google Drive แล้ว — โฟลเดอร์ที่ระบุไว้เอง',
     healthDriveFlow: 'เก็บเข้า Drive แล้ว %a ฉบับ · รออีก %w ฉบับ · ลบสำเนาในฐานข้อมูลหลังยืนยัน %g วัน',
+    healthDriveFlowNow: 'เก็บเข้า Drive แล้ว %a ฉบับ · รออีก %w ฉบับ · ลบสำเนาในฐานข้อมูลทันทีหลังยืนยันใน Drive',
     healthDriveOff: 'ยังไม่ได้เชื่อม Google Drive — ไฟล์ PDF ทุกฉบับจะค้างอยู่ในฐานข้อมูลตลอดไป',
     healthDrivePartial: 'ตั้งค่า Google Drive ไม่ครบ — ยังขาดบางค่า ระบบจึงยังไม่เก็บไฟล์เข้า Drive',
     healthPdfHeld: 'ไฟล์ PDF ในฐานข้อมูลตอนนี้ %s (%n ฉบับ)',

@@ -148,7 +148,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-02c';
+  var APP_VERSION = '2026-12-04a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -11609,7 +11609,7 @@
           : t('healthDrive').replace('%f', d.driveFolder) }));
         lines.push(h('div', {
           style: 'color:var(--ink-faint)',
-          text: t('healthDriveFlow')
+          text: (Number(d.archiveGraceDays) === 0 ? t('healthDriveFlowNow') : t('healthDriveFlow'))
             .replace('%a', String(d.docsArchived))
             .replace('%w', String(d.docsWaitingToArchive))
             .replace('%g', String(d.archiveGraceDays)),

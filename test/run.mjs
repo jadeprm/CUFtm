@@ -3167,6 +3167,8 @@ process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'test-secret';
 process.env.GOOGLE_DRIVE_REFRESH_TOKEN = '1//test-refresh';
 process.env.GOOGLE_DRIVE_FOLDER_ID = 'folder-of-the-fair';
 
+// If Drive reports the archived copy missing/trashed, the DB copy must be KEPT.
+driveTrashed = true;
 r = await call(cronApi, '/api/cron');
 ok('the sent document is copied to Drive', r.data.archive.archived.includes(archId), JSON.stringify(r.data.archive));
 const stored = [...driveFiles.values()].pop();
@@ -3180,18 +3182,6 @@ ok('the document now carries its Drive link', /drive\.google\.com/.test(archRow.
 ok('...and when it was archived', Boolean(archRow.archived_at));
 ok('...with the move written into its history',
   (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${archId} AND kind = 'archived'`)[0].n === 1);
-
-ok('the file is STILL in the database — the copy is not deleted the same day',
-  (await sql`SELECT count(*)::int AS n FROM doc_files WHERE doc_id = ${archId}`)[0].n > 0);
-
-r = await call(cronApi, '/api/cron');
-ok('a second run does not archive it twice', !r.data.archive.archived.includes(archId), JSON.stringify(r.data.archive.archived));
-
-// Three days on.
-await sql`UPDATE documents SET archived_at = now() - interval '4 days' WHERE id = ${archId}`;
-
-driveTrashed = true;
-r = await call(cronApi, '/api/cron');
 ok('if the archive copy has gone missing, the database copy is KEPT',
   !r.data.archive.purged.includes(archId) &&
   (await sql`SELECT count(*)::int AS n FROM doc_files WHERE doc_id = ${archId}`)[0].n > 0,
@@ -3199,7 +3189,9 @@ ok('if the archive copy has gone missing, the database copy is KEPT',
 driveTrashed = false;
 
 r = await call(cronApi, '/api/cron');
-ok('once Drive confirms it, the database copy goes', r.data.archive.purged.includes(archId), JSON.stringify(r.data.archive));
+ok('a second run does not archive it twice', !r.data.archive.archived.includes(archId), JSON.stringify(r.data.archive.archived));
+ok('once Drive confirms it, the database copy goes immediately (no 3-day wait)',
+  r.data.archive.purged.includes(archId), JSON.stringify(r.data.archive));
 ok('...and the row, the chain and the history all remain',
   (await sql`SELECT count(*)::int AS n FROM documents WHERE id = ${archId}`)[0].n === 1 &&
   (await sql`SELECT count(*)::int AS n FROM doc_steps WHERE doc_id = ${archId}`)[0].n > 0);
@@ -3208,6 +3200,34 @@ r = await call(docsApi, `/api/documents?id=${archId}&file=signed`, { as: 'merch'
 ok('asking for the file now points at Drive instead of failing blankly',
   r.status === 410 && r.data.error === 'ARCHIVED' && /drive\.google\.com/.test(r.data.driveUrl),
   JSON.stringify(r.data).slice(0, 80));
+
+// Immediate archive: signing finishes -> uploaded to Drive right away; send -> DB copy purged right away.
+const immChain = (await call(docsApi, '/api/documents?do=propose',
+  { method: 'POST', as: 'merch', body: { department: 'merchant' } })).data.steps;
+const immId = (await call(docsApi, '/api/documents?do=create', {
+  method: 'POST', as: 'merch',
+  body: {
+    recipientEmail: 'office@example.ac.th', title: 'หนังสือส่งเข้าไดรฟ์ทันที', pdf: await makePdf(1),
+    department: 'merchant',
+    steps: immChain.map((s) => ({
+      role: s.role, username: s.username,
+      mark: s.signs ? { page: 1, x: 0.6, y: 0.75, w: 0.25, h: 0.07 } : null,
+    })),
+  },
+})).data.id;
+await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: immId } });
+const immSigned = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: immId } });
+const immRowAfterSign = (await sql`SELECT drive_file_id, drive_url FROM documents WHERE id = ${immId}`)[0];
+ok('signing completion uploads the document to Drive immediately without waiting for cron',
+  Boolean(immSigned.data.archived?.ok && immRowAfterSign.drive_file_id && /drive\.google\.com/.test(immRowAfterSign.drive_url)),
+  JSON.stringify(immSigned.data.archived));
+const immDetail = await call(docsApi, `/api/documents?id=${immId}`, { as: 'admin' });
+const immSec = { Sunday_Sec: 'sunday', Donat_Sec: 'donat', Pin_Sec: 'pin' }[immDetail.data.steps.find((s) => s.role === 'secretary').username];
+const immSent = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: immSec, body: { id: immId, to: 'ผู้รับ' } });
+ok('sending purges the database copy immediately (0-day grace)',
+  Boolean(immSent.data.archived?.purged) &&
+  (await sql`SELECT count(*)::int AS n FROM doc_files WHERE doc_id = ${immId}`)[0].n === 0,
+  JSON.stringify(immSent.data.archived));
 
 // And an archive that refuses an upload must not take the document with it.
 driveRefuses = true;
@@ -3270,8 +3290,9 @@ await call(docsApi, '/api/documents?do=send', { method: 'POST', as: ownSec, body
 r = await call(cronApi, '/api/cron');
 ok('with no folder configured, the app creates one of its own',
   driveFolders.size === 1, JSON.stringify([...driveFolders.values()]));
-ok('...and files the document in it', r.data.archive.archived.includes(ownId),
-  JSON.stringify(r.data.archive));
+const [ownArchivedRow] = await sql`SELECT drive_file_id FROM documents WHERE id = ${ownId}`;
+ok('...and files the document in it', Boolean(ownArchivedRow?.drive_file_id),
+  JSON.stringify(ownArchivedRow));
 const filedIn = [...driveFiles.values()].pop();
 ok('...not loose at the top of the Drive',
   filedIn.parents && driveFolders.has(filedIn.parents[0]), JSON.stringify(filedIn.parents));
@@ -3820,7 +3841,7 @@ r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: secFor,
   body: { id: doc1.id, to: 'สำนักบริหารระบบกายภาพ' } });
 ok('sending it reports the number back', r.data.number === doc1.doc_number, JSON.stringify(r.data.number));
 log = registerLog('Stage');
-ok('...and the register says ส่งแล้ว', log[0].status === 'ส่งแล้ว', log[0].status);
+ok('...and the register says ส่งแล้ว', /^ส่งแล้ว/.test(log[0].status || ''), log[0].status);
 
 // Numbering never happens twice for the same document.
 const rowsBefore = registerLog('Stage').length;
@@ -4220,8 +4241,8 @@ ok('the health page says Drive is connected', r.data.driveConfigured === true,
 ok('...and names the folder to go and look in',
   typeof r.data.driveFolder === 'string' && r.data.driveFolder.length > 0, r.data.driveFolder);
 ok('...and counts what it has already filed', r.data.docsArchived > 0, String(r.data.docsArchived));
-ok('...and says how long a database copy is kept after Drive confirms it',
-  r.data.archiveGraceDays === 3, String(r.data.archiveGraceDays));
+ok('...and says how long a database copy is kept after Drive confirms it (0 = immediate)',
+  r.data.archiveGraceDays === 0, String(r.data.archiveGraceDays));
 
 // The weight actually held, which is the number that becomes money.
 const held = (await sql`SELECT coalesce(sum(byte_size),0)::bigint AS b,
@@ -5254,6 +5275,14 @@ const refusedRow = await sql`
   SELECT (bytes IS NOT NULL) AS held FROM meeting_files WHERE id = ${r.data.id}`;
 ok('...with the bytes kept here, since nowhere else has them',
   refusedRow[0].held === true, JSON.stringify(refusedRow[0]));
+
+const sweptPaper = await call(cronApi, '/api/cron');
+const sweptRow = await sql`
+  SELECT drive_file_id, (bytes IS NOT NULL) AS held FROM meeting_files WHERE id = ${r.data.id}`;
+ok('cron sweeps unarchived meeting papers straight to Drive and clears DB bytes',
+  Boolean(sweptPaper.data.paperArchive?.archived?.includes(r.data.id)) &&
+  Boolean(sweptRow[0].drive_file_id) && sweptRow[0].held === false,
+  JSON.stringify({ paperArchive: sweptPaper.data.paperArchive, row: sweptRow[0] }));
 
 // ---- what may not be attached ----
 r = await call(eventsApi, '/api/events?do=mtgfile', {

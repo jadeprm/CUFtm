@@ -14,6 +14,7 @@ import {
 import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
 import { unlinkDrive } from '../lib/googlecal.js';
 import { driveStatus } from '../lib/drive.js';
+import { archiveGraceDays } from '../lib/docarchive.js';
 import {
   availabilityOf, setAvailability, addBlock, removeBlock, checkClashes,
 } from '../lib/availstore.js';
@@ -345,7 +346,7 @@ async function handler(request) {
       FROM meeting_files`;
 
     const [flow] = await sql`
-      SELECT count(*) FILTER (WHERE sent_at IS NOT NULL
+      SELECT count(*) FILTER (WHERE (sent_at IS NOT NULL OR stage IN ('secretary', 'done', 'sent'))
                                 AND drive_file_id IS NULL)::int AS waiting,
              count(*) FILTER (WHERE drive_file_id IS NOT NULL)::int AS archived,
              count(*) FILTER (WHERE drive_file_id IS NOT NULL
@@ -364,7 +365,7 @@ async function handler(request) {
       driveMayConnect: canManageAccounts(me),
       driveFolder: drive.folder,
       drivePinnedFolder: drive.pinnedFolder,
-      archiveGraceDays: Number(process.env.DOC_ARCHIVE_DAYS || 3),
+      archiveGraceDays: archiveGraceDays(),
       pdfBytes: Number(pdf?.bytes || 0),
       pdfFiles: Number(pdf?.files || 0),
       pdfDocs: Number(pdf?.docs || 0),

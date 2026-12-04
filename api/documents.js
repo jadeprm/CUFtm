@@ -22,6 +22,7 @@ import {
 } from '../lib/pdfsign.js';
 import { sendMail } from '../lib/mail.js';
 import { externalSignEmailHtml } from '../lib/templates.js';
+import { archiveDocument } from '../lib/docarchive.js';
 import { sendToMany, unreadCount } from '../lib/push.js';
 import { lineConfigured, push as linePush, pageLink } from '../lib/line.js';
 import { flex, listBubble } from '../lib/lineflex.js';
@@ -1214,17 +1215,6 @@ async function approve(sql, me, body, request = null) {
   }
   const stamped = await rebuildSigned(sql, doc.id, after);
 
-  /**
-   * The committee's เลขรันเอกสาร, issued once every signature is in.
-   *
-   * This is the last moment the number can still be written on the letter, and
-   * the first moment the letter is certain to go out — so the book gets no
-   * gaps from documents that were rejected along the way, and the secretary
-   * has the number in hand before they send anything.
-   *
-   * Best effort on purpose: an unreachable spreadsheet must not strand a
-   * signed document, so it is recorded as unnumbered and the secretary is told.
-   */
   let numbering = null;
   if (next && isSendingRole(next.role)) {
     /**
@@ -1240,6 +1230,15 @@ async function approve(sql, me, body, request = null) {
     } else {
       numbering = await issueNumber(sql, doc);
     }
+  }
+
+  // Send straight to Google Drive as soon as all signatures are complete.
+  // If no sending step remains (`stage === 'done'`), purge the DB copy right
+  // away too; if waiting on secretary/sender, keep local bytes until `send`
+  // so `move-mark` can still adjust a signature before the letter goes out.
+  let archived = null;
+  if (stage === 'done' || stage === 'secretary') {
+    archived = await archiveDocument(sql, doc.id, { purge: stage === 'done' }).catch(() => null);
   }
 
   const watchers = await secretaries(sql);
@@ -1287,6 +1286,7 @@ async function approve(sql, me, body, request = null) {
     couldNotPlace: stamped.skipped,
     waitingOn: next ? next.username : null,
     numbering,
+    archived,
   });
 }
 
@@ -1393,6 +1393,9 @@ async function moveMark(sql, me, body) {
   const owner = step.signed_by || step.username;
   await note(sql, doc.id, 'mark_moved', me.username,
     owner === me.username ? '' : `ลายเซ็นของ ${owner}`);
+  if (doc.drive_file_id && doc.stage === 'secretary') {
+    await archiveDocument(sql, doc.id, { purge: false, force: true }).catch(() => null);
+  }
 
   /**
    * The owner of the signature is told when somebody else moves it.
@@ -2043,6 +2046,9 @@ async function markSent(sql, me, body) {
     tab: doc.doc_tab, number: doc.doc_number, status: REGISTER_STATUS.sent,
   });
 
+  // Archive to Google Drive and purge the DB copy immediately (no 3-day wait).
+  const archived = await archiveDocument(sql, doc.id, { purge: true }).catch(() => null);
+
   // Nobody needs telling what they themselves just did, so a writer who sent
   // their own letter gets no notice; the secretaries watching still do.
   await tellPeople(sql, {
@@ -2054,7 +2060,7 @@ async function markSent(sql, me, body) {
       (doc.doc_number ? ` · เลขที่ ${doc.doc_number}` : ''),
   });
 
-  return json({ ok: true, stage: 'sent', number: doc.doc_number || null, registered });
+  return json({ ok: true, stage: 'sent', number: doc.doc_number || null, registered, archived });
 }
 
 
@@ -2614,6 +2620,11 @@ async function extAct(sql, request, body) {
     }
   }
 
+  let archived = null;
+  if (stage === 'done' || stage === 'secretary') {
+    archived = await archiveDocument(sql, doc.id, { purge: stage === 'done' }).catch(() => null);
+  }
+
   const watchers = await secretaries(sql);
   if (next && next.role === 'external') {
     const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
@@ -2646,7 +2657,7 @@ async function extAct(sql, request, body) {
     });
   }
 
-  return json({ ok: true, decision: 'approved', stage, signaturesPlaced: stamped.placed.length });
+  return json({ ok: true, decision: 'approved', stage, signaturesPlaced: stamped.placed.length, archived });
 }
 
 function canManageExternal(me, doc) {
