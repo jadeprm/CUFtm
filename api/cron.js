@@ -11,6 +11,7 @@ import { archivePendingDocuments, archivePendingMeetingFiles } from '../lib/doca
 import { syncAllGoogleTasks } from '../lib/googletasks.js';
 import { issueExternalInvite } from './documents.js';
 import { pendingStep } from '../lib/approval.js';
+import { notifyAssistantsOf, normalizeScopes } from '../lib/assistants.js';
 
 
 /**
@@ -370,7 +371,7 @@ async function handler(request) {
         String(process.env.CRON_QUIET_HOURS || '').toLowerCase() !== 'off') continue;
     if (!MEETING_MESSAGES[kind]) continue;
 
-    const invited = await sql`SELECT username FROM meeting_people WHERE meeting_id = ${meeting.id}`;
+    const invited = await sql`SELECT username, reply FROM meeting_people WHERE meeting_id = ${meeting.id}`;
     const audience = invited.map((r) => r.username);
     if (!audience.length) continue;
     const heard = await sortRecipients(sql, audience, {
@@ -415,7 +416,97 @@ async function handler(request) {
       });
       pushed += result.sent;
     }
+
+    // CC active `meetings`-scoped assistants for non-declined principals (deduped via reminders_sent).
+    const audienceSet = new Set(audience);
+    const declinedSet = new Set(invited.filter((r) => r.reply === 'declined').map((r) => r.username));
+    const ccSources = [...new Set([
+      ...invited.filter((r) => r.reply !== 'declined').map((r) => r.username),
+      ...(meeting.on_behalf_of && !declinedSet.has(meeting.on_behalf_of) ? [meeting.on_behalf_of] : []),
+    ])];
+    const ccMap = new Map();
+    for (const principalUsername of ccSources) {
+      const assistants = await notifyAssistantsOf(sql, principalUsername, 'meetings');
+      for (const assistant of assistants) {
+        if (audienceSet.has(assistant)) continue;
+        if (!ccMap.has(assistant)) ccMap.set(assistant, new Set());
+        ccMap.get(assistant).add(principalUsername);
+      }
+    }
+    const ccAssistants = [...ccMap.keys()];
+    if (ccAssistants.length) {
+      const ccKind = `${kind}-cc`;
+      const pUsernames = [...new Set([...ccMap.values()].flatMap((s) => [...s]))];
+      const pRows = pUsernames.length
+        ? await sql`SELECT username, display_name, nickname FROM users WHERE username = ANY(${pUsernames}::text[])`
+        : [];
+      const pNameByUser = new Map(pRows.map((u) => [u.username, u.display_name || u.nickname || u.username]));
+      const heardCc = await sortRecipients(sql, ccAssistants, {
+        category: 'meeting', scope: 'meeting', id: meeting.id,
+      });
+
+      for (const assistant of ccAssistants) {
+        const [alreadyCc] = await sql`
+          SELECT 1 FROM reminders_sent
+          WHERE task_id = ${meeting.id} AND username = ${assistant} AND kind IN (${kind}, ${ccKind})
+          LIMIT 1`;
+        if (alreadyCc) continue;
+        if (heardCc.off.includes(assistant)) {
+          await sql`INSERT INTO reminders_sent (task_id, username, kind)
+                    VALUES (${meeting.id}, ${assistant}, ${ccKind}) ON CONFLICT DO NOTHING`;
+          continue;
+        }
+
+        const [person] = await sql`SELECT lang FROM users WHERE username = ${assistant}`;
+        const lang = person?.lang === 'en' ? 'en' : 'th';
+        const pNames = [...ccMap.get(assistant)].map((u) => pNameByUser.get(u) || u).join(', ');
+        const ccPrefix = lang === 'en' ? `For ${pNames}` : `สำหรับ ${pNames}`;
+        const when = `${on}${meeting.meets_at ? ` ${meeting.meets_at} \u0e19.` : ''}`;
+        const line = `${ccPrefix} \u00b7 ${MEETING_MESSAGES[kind][lang]} \u00b7 ${when}` +
+          (meeting.place ? ` \u00b7 ${meeting.place}` : '');
+
+        const id = `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        await sql`
+          INSERT INTO notifications (id, username, task_id, kind, title, body)
+          VALUES (${id}, ${assistant}, ${null}, ${'meeting'}, ${meeting.title}, ${line})`;
+        await sql`
+          INSERT INTO reminders_sent (task_id, username, kind)
+          VALUES (${meeting.id}, ${assistant}, ${ccKind}) ON CONFLICT DO NOTHING`;
+
+        meetingNotices++;
+        if (!heardCc.loud.includes(assistant)) continue;
+        const result = await sendToUser(sql, assistant, {
+          id,
+          title: meeting.title,
+          body: line,
+          level: kind === '1h' ? 'urgent' : 'normal',
+          lang,
+          tag: `meeting-${meeting.id}`,
+          url: '/#/work',
+          unread: await unreadCount(sql, assistant),
+        });
+        pushed += result.sent;
+      }
+    }
   }
+
+  /**
+   * 1h Principal Appointment Reminder: upcoming appointments starting within
+   * the next ~1-2 hours (Bangkok timezone), notifying host + active `schedule`
+   * assistants via Bell + Web Push (`desk` category), idempotent per appointment.
+   */
+  const apptRes = await sendAppointmentReminders(sql);
+  const appointmentReminders = apptRes.notices;
+  pushed += apptRes.pushed;
+
+  /**
+   * 18h Post-Meeting Summary SLA Reminder: meetings ended 18h-72h ago where
+   * executive/head/principal participants (or organizers with active meetings
+   * assistants) have no `summary_sent_at` in `meeting_chair_notes`.
+   */
+  const slaRes = await sendPostMeetingSummarySlaReminders(sql, today);
+  const summarySlaReminders = slaRes.notices;
+  pushed += slaRes.pushed;
 
   /**
    * The LINE digest — the only message this app ever pays for.
@@ -472,6 +563,8 @@ async function handler(request) {
     created,
     eventNotices,
     meetingNotices,
+    appointmentReminders,
+    summarySlaReminders,
     pushesSent: pushed,
     line: digest,
     archive,
@@ -485,6 +578,253 @@ async function handler(request) {
     by: request.headers.get('x-vercel-cron-schedule') ? 'vercel-cron' : 'manual',
     ...(secret ? {} : { warning: 'Set CRON_SECRET in Vercel; its scheduler then signs every run.' }),
   });
+}
+
+const EXEC_ROLE_RE = /(?:exec|director|deputy|head|president|chair|ประธาน|รองประธาน|ผู้ช่วยประธาน|หัวหน้าฝ่าย)/i;
+
+function hasPrincipalRole(user) {
+  if (!user) return false;
+  if (user.access === 'admin' || user.access === 'coadmin') return true;
+  if (Boolean(user.is_head)) return true;
+  return EXEC_ROLE_RE.test(String(user.position || ''));
+}
+
+function formatBangkokStamp(ts) {
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(d.getTime())) return { on: '', at: '' };
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).formatToParts(d).reduce((o, p) => { o[p.type] = p.value; return o; }, {});
+  return {
+    on: `${parts.year}-${parts.month}-${parts.day}`,
+    at: `${parts.hour}:${parts.minute}`,
+  };
+}
+
+function meetingEndMs(row) {
+  const on = toIsoDate(row.meets_on);
+  if (!on) return null;
+  const norm = (t) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim());
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+  };
+  const endsAt = norm(row.ends_at);
+  if (endsAt) return Date.parse(`${on}T${endsAt}:00+07:00`);
+  const meetsAt = norm(row.meets_at);
+  if (meetsAt) return Date.parse(`${on}T${meetsAt}:00+07:00`) + 3600 * 1000;
+  return Date.parse(`${on}T23:59:59+07:00`);
+}
+
+async function sendAppointmentReminders(sql) {
+  const appts = await sql`
+    SELECT a.id, a.owner, a.kind, a.title, a.place, a.starts_at, a.ends_at, a.with_user, a.booking_id,
+           u.display_name AS owner_display_name, u.nickname AS owner_nickname
+    FROM appointments a
+    JOIN users u ON u.username = a.owner
+    WHERE u.active = TRUE
+      AND u.suspended = FALSE
+      AND a.starts_at > now()
+      AND a.starts_at <= now() + interval '2 hours'
+    ORDER BY a.starts_at ASC`;
+
+  let notices = 0;
+  let pushed = 0;
+
+  for (const appt of appts) {
+    const hostLabel = appt.owner_display_name || appt.owner_nickname || appt.owner;
+    const assistants = (await notifyAssistantsOf(sql, appt.owner, 'schedule'))
+      .filter((u) => u !== appt.owner && !(appt.booking_id && appt.with_user === u));
+    const targets = [...new Set([appt.owner, ...assistants])];
+    const heard = await sortRecipients(sql, targets, { category: 'desk' });
+    const when = formatBangkokStamp(appt.starts_at);
+    const placePart = appt.place ? ` \u00b7 ${appt.place}` : '';
+
+    for (const username of targets) {
+      const [already] = await sql`
+        SELECT 1 FROM reminders_sent
+        WHERE task_id = ${appt.id} AND username = ${username} AND kind = 'appt-1h'`;
+      if (already) continue;
+      if (heard.off.includes(username)) {
+        await sql`INSERT INTO reminders_sent (task_id, username, kind)
+                  VALUES (${appt.id}, ${username}, 'appt-1h') ON CONFLICT DO NOTHING`;
+        continue;
+      }
+
+      const [person] = await sql`SELECT lang FROM users WHERE username = ${username}`;
+      const lang = person?.lang === 'en' ? 'en' : 'th';
+      const isHost = username === appt.owner;
+      const title = isHost
+        ? (lang === 'en' ? `Upcoming appointment: ${appt.title}` : `เตือนนัดหมาย: ${appt.title}`)
+        : (lang === 'en' ? `Appointment (${hostLabel}): ${appt.title}` : `เตือนนัดหมาย (${hostLabel}): ${appt.title}`);
+      const body = isHost
+        ? (lang === 'en'
+            ? `Starts around ${when.on} ${when.at}${placePart}`
+            : `อีก ~1–2 ชม. · ${when.on} ${when.at} น.${placePart}`)
+        : (lang === 'en'
+            ? `${hostLabel}'s appointment at ${when.on} ${when.at}${placePart}`
+            : `นัดหมายของ ${hostLabel} · ${when.on} ${when.at} น.${placePart}`);
+
+      const id = `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      await sql`
+        INSERT INTO notifications (id, username, task_id, kind, title, body)
+        VALUES (${id}, ${username}, ${null}, ${'booking'}, ${title}, ${body})`;
+      await sql`
+        INSERT INTO reminders_sent (task_id, username, kind)
+        VALUES (${appt.id}, ${username}, 'appt-1h') ON CONFLICT DO NOTHING`;
+
+      notices++;
+      if (!heard.loud.includes(username)) continue;
+      const result = await sendToUser(sql, username, {
+        id,
+        title,
+        body,
+        level: 'urgent',
+        lang,
+        tag: `appt-${appt.id}`,
+        url: '/#/desk',
+        unread: await unreadCount(sql, username),
+      });
+      pushed += result.sent;
+    }
+  }
+  return { notices, pushed };
+}
+
+async function sendPostMeetingSummarySlaReminders(sql, today) {
+  const recentMeetings = await sql`
+    SELECT * FROM meetings
+    WHERE status <> 'cancelled'
+      AND meets_on >= ${addDaysIso(today, -4)}::date
+      AND meets_on <= ${today}::date`;
+
+  const nowMs = Date.now();
+  const minAgeMs = 18 * 3600 * 1000;
+  const maxAgeMs = 72 * 3600 * 1000;
+
+  let notices = 0;
+  let pushed = 0;
+
+  for (const m of recentMeetings) {
+    const endMs = meetingEndMs(m);
+    if (endMs === null) continue;
+    const ageMs = nowMs - endMs;
+    if (ageMs < minAgeMs || ageMs > maxAgeMs) continue;
+
+    const people = await sql`SELECT username, reply FROM meeting_people WHERE meeting_id = ${m.id}`;
+    const declinedSet = new Set(people.filter((r) => r.reply === 'declined').map((r) => r.username));
+    const nonDeclinedSet = new Set(people.filter((r) => r.reply !== 'declined').map((r) => r.username));
+    const candidates = [...new Set([
+      ...nonDeclinedSet,
+      ...(m.created_by && !declinedSet.has(m.created_by) ? [m.created_by] : []),
+      ...(m.on_behalf_of && !declinedSet.has(m.on_behalf_of) ? [m.on_behalf_of] : []),
+    ].filter(Boolean))];
+    if (!candidates.length) continue;
+
+    const candidateUsers = await sql`
+      SELECT username, display_name, nickname, position, access, is_head, lang
+      FROM users
+      WHERE username = ANY(${candidates}::text[])
+        AND active = TRUE
+        AND suspended = FALSE`;
+    if (!candidateUsers.length) continue;
+
+    const notes = await sql`
+      SELECT principal, summary_sent_at
+      FROM meeting_chair_notes
+      WHERE meeting_id = ${m.id}`;
+    const sentPrincipals = new Set(notes.filter((r) => r.summary_sent_at).map((r) => r.principal));
+
+    const uaRows = await sql`
+      SELECT ua.principal, ua.assistant, ua.scopes
+      FROM user_assistants ua
+      JOIN users a ON a.username = ua.assistant
+      WHERE ua.principal = ANY(${candidateUsers.map((u) => u.username)}::text[])
+        AND ua.active = TRUE
+        AND a.active = TRUE
+        AND a.suspended = FALSE`;
+
+    const recipientPrincipals = new Map();
+    for (const u of candidateUsers) {
+      if (sentPrincipals.has(u.username)) continue;
+      const myMeetingsAssistants = uaRows.filter(
+        (r) => r.principal === u.username && Boolean(normalizeScopes(r.scopes).meetings),
+      );
+      const hasMeetingsAssistant = myMeetingsAssistants.length > 0;
+      const qualifies = u.username === m.on_behalf_of || hasMeetingsAssistant || hasPrincipalRole(u);
+      if (!qualifies) continue;
+
+      const targets = hasMeetingsAssistant
+        ? myMeetingsAssistants
+            .filter((r) => Boolean(normalizeScopes(r.scopes).notify))
+            .map((r) => r.assistant)
+        : [u.username];
+
+      for (const recipient of targets) {
+        if (!recipientPrincipals.has(recipient)) recipientPrincipals.set(recipient, []);
+        recipientPrincipals.get(recipient).push(u);
+      }
+    }
+
+    const recipients = [...recipientPrincipals.keys()];
+    if (!recipients.length) continue;
+
+    const heard = await sortRecipients(sql, recipients, {
+      category: 'desk', scope: 'meeting', id: m.id,
+    });
+
+    for (const recipient of recipients) {
+      const [already] = await sql`
+        SELECT 1 FROM reminders_sent
+        WHERE task_id = ${m.id} AND username = ${recipient} AND kind = 'summary-sla'`;
+      if (already) continue;
+      if (heard.off.includes(recipient)) {
+        await sql`INSERT INTO reminders_sent (task_id, username, kind)
+                  VALUES (${m.id}, ${recipient}, 'summary-sla') ON CONFLICT DO NOTHING`;
+        continue;
+      }
+
+      const [person] = await sql`SELECT lang FROM users WHERE username = ${recipient}`;
+      const lang = person?.lang === 'en' ? 'en' : 'th';
+      const principals = recipientPrincipals.get(recipient) || [];
+      const principalNames = principals
+        .filter((p) => p.username !== recipient)
+        .map((p) => p.display_name || p.nickname || p.username);
+      const forClause = principalNames.length
+        ? (lang === 'en' ? ` (${principalNames.join(', ')})` : ` (สำหรับ ${principalNames.join(', ')})`)
+        : '';
+
+      const title = lang === 'en'
+        ? `Post-meeting summary due: ${m.title}`
+        : `เตือนส่งสรุปการประชุม: ${m.title}`;
+      const body = lang === 'en'
+        ? `Ended over 18h ago without an executive summary sent${forClause}. Please record and send it on Chair's Desk.`
+        : `การประชุมจบเกิน 18 ชม. แล้วยังไม่ได้บันทึก/ส่งสรุปผู้บริหาร${forClause} · กรุณาดำเนินการที่โต๊ะประธานค่ะ`;
+
+      const id = `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      await sql`
+        INSERT INTO notifications (id, username, task_id, kind, title, body)
+        VALUES (${id}, ${recipient}, ${null}, ${'meeting'}, ${title}, ${body})`;
+      await sql`
+        INSERT INTO reminders_sent (task_id, username, kind)
+        VALUES (${m.id}, ${recipient}, 'summary-sla') ON CONFLICT DO NOTHING`;
+
+      notices++;
+      if (!heard.loud.includes(recipient)) continue;
+      const result = await sendToUser(sql, recipient, {
+        id,
+        title,
+        body,
+        level: 'normal',
+        lang,
+        tag: `summary-sla-${m.id}`,
+        url: '/#/desk',
+        unread: await unreadCount(sql, recipient),
+      });
+      pushed += result.sent;
+    }
+  }
+  return { notices, pushed };
 }
 
 // Document & meeting-paper Drive archiving now lives in lib/docarchive.js

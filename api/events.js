@@ -5,10 +5,12 @@ import { accessSet, seesEverything, EVENT_COLOURS, isColour } from '../lib/scope
 import { claimOnce } from '../lib/once.js';
 import { withNode } from '../lib/http.js';
 import { isSecretary } from '../lib/approval.js';
+import { actsForOrSelf } from '../lib/assistants.js';
 import {
   assembleMeetings, createMeeting, updateMeeting, removeMeeting,
-  addAgendaItem, editAgendaItem, removeAgendaItem, replyToInvitation, canSeeMeeting,
+  addAgendaItem, editAgendaItem, removeAgendaItem, replyToInvitation, canSeeMeeting, canEditMeeting,
   addAttachment, moveAttachment, removeAttachment, downloadAttachment,
+  handleChairNote, handleActionItems, convertActionItem,
 } from '../lib/meetingstore.js';
 import { meetingNoticePdf } from '../lib/meetingnotice.js';
 import { circleSummary } from '../lib/circles.js';
@@ -194,15 +196,25 @@ async function handler(request) {
       const kit = { people: roster, isSecretary: secretary, json };
 
       if (action === 'meetings' && request.method === 'GET') {
+        const forPrincipal = clean(url.searchParams.get('for') || url.searchParams.get('principal') || '', 64);
+        if (forPrincipal && !actsForOrSelf(me, forPrincipal, 'meetings')) {
+          return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+        }
         const all = await assembleMeetings(sql, roster);
         return json({
           meetings: all
             .filter((m) => canSeeMeeting(me, m, m.people, { isSecretary: secretary }))
+            .filter((m) => !forPrincipal ||
+              m.createdBy === forPrincipal ||
+              m.onBehalfOf === forPrincipal ||
+              (m.people || []).some((p) => p.username === forPrincipal))
             .map((m) => ({
               ...m,
               myReply: (m.people.find((p) => p.username === me.username) || {}).reply || null,
-              mayEdit: m.createdBy === me.username || secretary ||
-                me.access === 'admin' || me.access === 'coadmin',
+              ...(forPrincipal
+                ? { forReply: (m.people.find((p) => p.username === forPrincipal) || {}).reply || null }
+                : {}),
+              mayEdit: canEditMeeting(me, m, { isSecretary: secretary }),
             })),
           circles: circleSummary(roster),
         });
@@ -213,7 +225,12 @@ async function handler(request) {
       if (action === 'agenda' && request.method === 'POST') return addAgendaItem(sql, me, await request.json().catch(() => ({})), kit);
       if (action === 'agenda' && request.method === 'PATCH') return editAgendaItem(sql, me, await request.json().catch(() => ({})), kit);
       if (action === 'agenda' && request.method === 'DELETE') return removeAgendaItem(sql, me, url.searchParams.get('id'), kit);
-      if (action === 'reply' && request.method === 'POST') return replyToInvitation(sql, me, await request.json().catch(() => ({})), kit);
+      if (action === 'reply' && request.method === 'POST') {
+        return replyToInvitation(sql, me, await request.json().catch(() => ({})), {
+          ...kit,
+          forTarget: clean(url.searchParams.get('for') || url.searchParams.get('onBehalfOf') || '', 64),
+        });
+      }
 
       // Papers attached to a meeting. `mtgfile` rather than another file under
       // api/ for the same twelve-function reason as everything else here.
@@ -221,6 +238,14 @@ async function handler(request) {
       if (action === 'mtgfile' && request.method === 'PATCH') return moveAttachment(sql, me, await request.json().catch(() => ({})), kit);
       if (action === 'mtgfile' && request.method === 'DELETE') return removeAttachment(sql, me, url.searchParams.get('id'), kit);
       if (action === 'mtgfile' && request.method === 'GET') return downloadAttachment(sql, me, url.searchParams.get('id'), kit);
+
+      // Private chair prep & summary notes, and meeting action items / task conversion.
+      if (action === 'mtgnote') return handleChairNote(sql, me, request, url, kit);
+      if (action === 'mtgaction') return handleActionItems(sql, me, request, url, kit);
+      if (action === 'mtgaction-convert') {
+        if (request.method !== 'POST') return json({ error: 'METHOD' }, 405);
+        return convertActionItem(sql, me, await request.json().catch(() => ({})), kit);
+      }
 
       /**
        * หนังสือนัดประชุม, built from the meeting itself.

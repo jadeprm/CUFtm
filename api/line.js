@@ -11,21 +11,32 @@ import {
 import { RICH_MENU_PNG_BASE64, RICH_MENU_VERSION } from '../lib/richmenu-image.js';
 import {
   readCommand, parseTaskLine, todayIso, addDays,
-  sayTask, sayEvent, sayDate, HELP, MENU, MARK, PRIORITY_TH, STATUS_TH,
+  sayTask, sayEvent, sayDate, matchPerson, HELP, MENU, MARK, PRIORITY_TH, STATUS_TH,
   canSeeTask, canSetStatus, canDeleteTask, canPostTo,
 } from '../lib/linecmd.js';
 import {
   ask, answer, nextStep, FIRST_STEP, isCancel,
   MENU_ADD, MENU_VIEW, MENU_MANAGE,
 } from '../lib/lineflow.js';
-import { canSeeDocument, canAct, pendingStep, progressOf } from '../lib/approval.js';
+import { canSeeDocument, canAct, pendingStep, progressOf, ROLE_TH } from '../lib/approval.js';
 import { approveDocument, rejectDocument } from './documents.js';
 import { flex, listBubble, documentBubble, TASK_STEPS } from '../lib/lineflex.js';
-import { taskCard, eventCard, meetingCard, fitCarousel } from '../lib/linecards.js';
+import {
+  taskCard, eventCard, meetingCard, briefCard,
+  deskSummaryBubble, chairScheduleBubble, fitCarousel,
+} from '../lib/linecards.js';
 import { assembleMeetings } from '../lib/meetingstore.js';
 import { canSeeMeeting, canReply as meetingOpenForReplies } from '../lib/meeting.js';
 import { isSecretary } from '../lib/approval.js';
 import { newDraft, applyTap, applyText, draftMessage } from '../lib/linedraft.js';
+import {
+  ASSISTANT_SCOPES, shapeAssistingRows, assistingPrincipals,
+  actsForOrSelf, canAssistPrincipal, scopeForPrincipal, notifyAssistantsOf,
+} from '../lib/assistants.js';
+import { expandAccess } from '../lib/departments.js';
+import { googleEvents, linkStatus, googleConfigured } from '../lib/googlecal.js';
+import { sortRecipients } from '../lib/notifyprefs.js';
+import { sendToMany } from '../lib/push.js';
 
 /**
  * The LINE Official Account.
@@ -363,6 +374,10 @@ async function handleEvent(sql, event) {
     return reply(token, await run(sql, me, lineUserId, body.slice(6)));
   }
 
+  if (isPostback && (body.startsWith('#brief-decide ') || body.startsWith('#desk '))) {
+    return reply(token, await run(sql, me, lineUserId, body));
+  }
+
   const flow = await activeFlow(sql, lineUserId);
   if (flow) return reply(token, await step(sql, me, lineUserId, flow, body));
 
@@ -391,13 +406,21 @@ function fromPostback(data, params = {}) {
   /** เลื่อนกำหนด on a task card: LINE's own calendar, then the new date. */
   if (kind === 'task' && verb === 'due' && id && params?.date) return `#task-due ${id} ${params.date}`;
   /**
-   * Buttons on task, event and meeting cards. They become '#…' commands — a
-   * form nobody types by accident — and go through the same permission checks
-   * as everything else; the button is a convenience, never an authorisation.
+   * Buttons on task, event, meeting, desk, and brief cards. They become '#…'
+   * commands — a form nobody types by accident — and go through the same
+   * permission checks as everything else; the button is a convenience, never an authorisation.
    */
   if (kind === 'task' && verb === 'status' && id && extra) return `#task-status ${id} ${extra}`;
   if (kind === 'task' && verb === 'pick' && id) return `#task-pick ${id}`;
   if (kind === 'meeting' && verb === 'reply' && id && extra) return `#meeting-reply ${id} ${extra}`;
+  if (kind === 'brief' && verb === 'decide' && id) {
+    const optId = raw.split(':').slice(3).join(':');
+    return `#brief-decide ${id}${optId ? ' ' + optId : ''}`;
+  }
+  if (kind === 'desk' && verb) {
+    const arg = raw.split(':').slice(2).join(':');
+    return `#desk ${verb}${arg ? ' ' + arg : ''}`;
+  }
   if (kind === 'open' && verb && id) return `#open ${verb} ${id}`;
   if (kind !== 'doc' || !id) return '';
   if (verb === 'approve') return `อนุมัติ ${id}`;
@@ -462,20 +485,56 @@ async function tryLinking(sql, lineUserId, body, event) {
   ].join('\n'), MENU);
 }
 
-/** The signed-in person, in the shape the permission rules expect. */
-async function personFor(sql, username) {
+/**
+ * The signed-in person, in the shape the permission rules expect.
+ * Accepts either a username or a LINE userId (`line_links.line_user_id`).
+ */
+async function personFor(sql, usernameOrLineId) {
+  if (!usernameOrLineId) return null;
   const [row] = await sql`
     SELECT u.*,
            COALESCE((SELECT json_agg(d.department)
-                     FROM user_departments d WHERE d.username = u.username), '[]') AS depts
+                     FROM user_departments d WHERE d.username = u.username), '[]') AS depts,
+           COALESCE((
+             SELECT json_agg(json_build_object(
+               'principal', ua.principal,
+               'roleLabel', ua.role_label,
+               'scopes', ua.scopes,
+               'active', ua.active,
+               'note', ua.note,
+               'principalName', COALESCE(NULLIF(p.display_name, ''), NULLIF(p.sheet_name, ''), NULLIF(p.nickname, ''), p.username),
+               'principalRole', p.position,
+               'principalDept', p.department,
+               'principalDepartment', p.department,
+               'principalRawDepts', COALESCE((SELECT json_agg(pd.department) FROM user_departments pd WHERE pd.username = p.username), '[]'::json),
+               'officeApproval', p.office_approval
+             ) ORDER BY p.display_name, ua.principal)
+             FROM user_assistants ua
+             JOIN users p ON p.username = ua.principal
+             WHERE ua.assistant = u.username
+               AND ua.active = TRUE
+               AND p.active = TRUE
+               AND p.suspended = FALSE
+           ), '[]') AS assisting_raw
     FROM users u
-    WHERE u.username = ${username} AND u.active = true AND u.suspended = false`;
-  if (!row) return null;
+    WHERE u.username = ${usernameOrLineId} AND u.active = true AND u.suspended = false`;
+  if (!row) {
+    const [linked] = await sql`
+      SELECT username FROM line_links WHERE line_user_id = ${usernameOrLineId} LIMIT 1`;
+    if (linked?.username && linked.username !== usernameOrLineId) {
+      return personFor(sql, linked.username);
+    }
+    return null;
+  }
   row.departments = Array.isArray(row.depts)
     ? row.depts
     : (() => { try { return JSON.parse(row.depts); } catch { return []; } })();
   row.allDepartments = row.all_departments;
   delete row.depts;
+  row.assisting = shapeAssistingRows(row.assisting_raw);
+  delete row.assisting_raw;
+  row.office_approval = Boolean(row.office_approval);
+  row.officeApproval = Boolean(row.office_approval);
   // Spaces widen what a person can see — the same rule as the web page.
   row.spaceIds = await spaceIdsFor(sql, row);
   row.ownedSpaceIds = await ownedSpaceIdsFor(sql, row);
@@ -499,12 +558,13 @@ async function run(sql, me, lineUserId, body) {
   }
   if (MENU_MANAGE.includes(typed)) return startManage(sql, me, lineUserId, today);
   /**
-   * A bare code, typed or pasted on its own — "T0042".
+   * A bare code, typed or pasted on its own — "T0042" or "B0001".
    *
    * Nobody is going to type "หา T0042" when the code is already the whole
    * message, and a code is distinctive enough that it cannot be mistaken for
    * anything else somebody might say.
    */
+  if (/^B\d{3,6}$/i.test(typed)) return showBriefCode(sql, me, typed);
   if (/^[TEM]\d{3,6}$/i.test(typed)) return showOne(sql, me, lineUserId, typed, today);
   /**
    * A number on its own — "2" — means the second line of the list just shown.
@@ -531,6 +591,15 @@ async function run(sql, me, lineUserId, body) {
         `สิทธิ์: ${me.access}`,
         `ฝ่าย: ${(me.departments || []).join(', ') || '—'}`,
       ].join('\n'), MENU);
+
+    case 'desk':
+      return showDesk(sql, me, command.rest, today);
+
+    case 'chairschedule':
+      return showChairSchedule(sql, me, command.rest, today);
+
+    case 'briefs':
+      return showBriefs(sql, me, command.rest);
 
     case 'mine':
       return listTasks(sql, me, lineUserId, today, {
@@ -1061,9 +1130,19 @@ async function listMeetings(sql, me, lineUserId, today) {
 
 /** What a button on a card asked for — see fromPostback. */
 async function cardAction(sql, me, lineUserId, typed, today) {
-  const [verb, a, b] = typed.slice(1).split(/\s+/);
+  const parts = typed.slice(1).split(/\s+/);
+  const [verb, a, b] = parts;
+  const restAfterA = parts.slice(2).join(' ').trim();
 
   if (verb === 'open') return showOne(sql, me, lineUserId, `${a} ${b}`, today);
+
+  if (verb === 'brief-decide') return decideBriefFromLine(sql, me, a, restAfterA);
+
+  if (verb === 'desk') {
+    if (a === 'overview') return showDesk(sql, me, restAfterA, today);
+    if (a === 'schedule') return showChairSchedule(sql, me, restAfterA, today);
+    if (a === 'briefs') return showBriefs(sql, me, restAfterA);
+  }
 
   if (verb === 'task-status') {
     const task = (await assembled(sql)).find((t) => t.id === a);
@@ -1128,6 +1207,604 @@ async function cardAction(sql, me, lineUserId, typed, today) {
   }
 
   return text('ไม่เข้าใจคำสั่งค่ะ', MENU);
+}
+
+// ---------------------------------------------------------------------------
+// Chair's Desk, Schedule & Decision Briefs (#/desk in LINE)
+// ---------------------------------------------------------------------------
+
+const EXEC_ROLE_RE = /(?:exec|director|deputy|head|president|chair|ประธาน|รองประธาน|ผู้ช่วยประธาน|หัวหน้าฝ่าย)/i;
+
+const deskDisplayName = (u) => u?.display_name || u?.sheet_name || u?.nickname || u?.username || '';
+
+function hasPrincipalRole(user) {
+  if (!user) return false;
+  if (user.access === 'admin' || user.access === 'coadmin') return true;
+  if (Boolean(user.is_head || user.isHead)) return true;
+  return EXEC_ROLE_RE.test(String(user.position || ''));
+}
+
+function deskToIsoDate(value) {
+  if (!value) return null;
+  if (typeof value === 'string') return value.slice(0, 10);
+  if (!(value instanceof Date) || Number.isNaN(value.getTime())) return null;
+  return [
+    value.getFullYear(),
+    String(value.getMonth() + 1).padStart(2, '0'),
+    String(value.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+function deskFromStamp(ts) {
+  if (!ts) return { on: null, at: null };
+  const d = ts instanceof Date ? ts : new Date(ts);
+  if (Number.isNaN(d.getTime())) return { on: null, at: null };
+  const t = new Date(d.getTime() + 7 * 3600000).toISOString();
+  return { on: t.slice(0, 10), at: t.slice(11, 16) };
+}
+
+const deskToStamp = (on, at) => `${on}T${at}:00+07:00`;
+
+function deskMeetingEndMs(row) {
+  const on = deskToIsoDate(row.meets_on);
+  if (!on) return null;
+  const norm = (t) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim());
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+  };
+  const endsAt = norm(row.ends_at);
+  if (endsAt) return Date.parse(`${on}T${endsAt}:00+07:00`);
+  const meetsAt = norm(row.meets_at);
+  if (meetsAt) return Date.parse(`${on}T${meetsAt}:00+07:00`) + 3600 * 1000;
+  return Date.parse(`${on}T23:59:59+07:00`);
+}
+
+function parseBriefArray(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function formatLineBrief(row, names = {}) {
+  return {
+    id: row.id,
+    code: row.code || null,
+    principal: row.principal,
+    principalName: names[row.principal] || row.principal,
+    submittedBy: row.submitted_by,
+    submittedByName: names[row.submitted_by] || row.submitted_by,
+    dept: row.dept || '',
+    title: row.title,
+    summary: row.summary || '',
+    background: row.background || '',
+    options: parseBriefArray(row.options),
+    recommendation: row.recommendation || '',
+    urgency: row.urgency || 'normal',
+    due: row.due || '',
+    status: row.status || 'triage',
+    triagedBy: row.triaged_by || '',
+    triagedAt: row.triaged_at || null,
+    triageNote: row.triage_note || '',
+    chosenOption: row.chosen_option || '',
+    decisionNote: row.decision_note || '',
+    decidedAt: row.decided_at || null,
+    taskId: row.task_id || '',
+    docId: row.doc_id || '',
+    meetingId: row.meeting_id || '',
+    links: parseBriefArray(row.links),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function resolvePrincipalArg(sql, me, rawArg, scope) {
+  const q = String(rawArg || '').trim().replace(/^@+/, '');
+  if (!q) return { ok: true, principal: null };
+
+  const users = await sql`
+    SELECT username, display_name, sheet_name, nickname, position, department
+    FROM users
+    WHERE active = true AND suspended = false`;
+  const ql = q.toLowerCase();
+  const found =
+    users.find((u) => [u.username, u.nickname, u.display_name, u.sheet_name]
+      .filter(Boolean).some((v) => String(v).trim().toLowerCase() === ql))
+    || matchPerson(q, users)
+    || users.find((u) => [u.username, u.nickname, u.display_name, u.sheet_name]
+      .filter(Boolean).some((v) => String(v).toLowerCase().includes(ql)))
+    || null;
+
+  if (!found) {
+    return { ok: false, message: `ไม่พบรายชื่อผู้บริหาร "${q}" ค่ะ` };
+  }
+  if (!actsForOrSelf(me, found.username, scope)) {
+    const label = deskDisplayName(found);
+    if (scope === 'schedule') {
+      return { ok: false, message: `ขออภัยค่ะ คุณไม่มีสิทธิ์ดูตารางของ ${label} ค่ะ` };
+    }
+    if (scope === 'briefs') {
+      return { ok: false, message: `ขออภัยค่ะ คุณไม่มีสิทธิ์ดูบรีฟรอตัดสินใจของ ${label} ค่ะ` };
+    }
+    return { ok: false, message: `ขออภัยค่ะ คุณไม่มีสิทธิ์เข้าถึงโต๊ะประธานของ ${label} ค่ะ` };
+  }
+  return { ok: true, principal: found.username };
+}
+
+async function showDesk(sql, me, arg, today) {
+  let principal;
+  if (arg && String(arg).trim()) {
+    const res = await resolvePrincipalArg(sql, me, arg, null);
+    if (!res.ok) return text(res.message, MENU);
+    principal = res.principal;
+  } else {
+    principal = assistingPrincipals(me)[0] || me.username;
+  }
+
+  const isSelf = principal === me.username;
+  if (!isSelf && !canAssistPrincipal(me, principal, null)) {
+    return text('ขออภัยค่ะ คุณไม่มีสิทธิ์เข้าถึงโต๊ะประธานของท่านนี้ค่ะ', MENU);
+  }
+
+  const [pRow] = await sql`
+    SELECT username, display_name, sheet_name, nickname, position, access,
+           department, is_head, all_departments, office_approval
+    FROM users
+    WHERE username = ${principal} AND active = TRUE AND suspended = FALSE`;
+  if (!pRow) return text('ไม่พบข้อมูลผู้บริหารค่ะ', MENU);
+
+  const scopes = isSelf
+    ? Object.fromEntries(ASSISTANT_SCOPES.map((k) => [k, true]))
+    : scopeForPrincipal(me, principal);
+  const plus2 = addDays(today, 2);
+  const plus14 = addDays(today, 14);
+  const minus4 = addDays(today, -4);
+
+  let bookingRequests = [];
+  let todayAppointments = [];
+  if (scopes.schedule) {
+    const brRows = await sql`
+      SELECT id, host, requester, guest_name, "on", at, to_time, title, place, status
+      FROM booking_requests
+      WHERE host = ${principal} AND status = 'pending'
+      ORDER BY "on" ASC, at ASC, created_at ASC`;
+    const apptRows = await sql`
+      SELECT id, owner, kind, title, place, starts_at, ends_at, with_user, guest_name
+      FROM appointments
+      WHERE owner = ${principal}
+        AND ends_at >= ${deskToStamp(today, '00:00')}::timestamptz
+        AND starts_at <= GREATEST(now() + interval '48 hours', ${deskToStamp(plus2, '00:00')}::timestamptz)
+      ORDER BY starts_at ASC`;
+    bookingRequests = brRows.map((r) => ({
+      id: r.id, host: r.host, on: r.on, at: r.at, toTime: r.to_time, title: r.title, place: r.place || '',
+    }));
+    todayAppointments = apptRows.map((r) => {
+      const s = deskFromStamp(r.starts_at);
+      const e = deskFromStamp(r.ends_at);
+      return {
+        id: r.id, kind: r.kind, on: s.on, at: s.at, toTime: e.at, to: e.at,
+        title: r.title, place: r.place || '',
+      };
+    });
+  }
+
+  let pendingDocs = [];
+  if (scopes.documents) {
+    const docRows = await sql`
+      WITH current_step AS (
+        SELECT DISTINCT ON (s.doc_id)
+               s.doc_id, s.position, s.role, s.username, s.state
+        FROM doc_steps s
+        JOIN documents d ON d.id = s.doc_id
+        WHERE s.state IN ('waiting', 'active')
+          AND d.stage NOT IN ('rejected', 'sent', 'done')
+        ORDER BY s.doc_id, s.position ASC
+      )
+      SELECT d.id, d.doc_code, d.doc_number, d.title, d.stage, d.priority,
+             cs.role AS step_role
+      FROM current_step cs
+      JOIN documents d ON d.id = cs.doc_id
+      WHERE cs.username = ${principal}
+      ORDER BY d.updated_at DESC, d.created_at DESC`;
+    pendingDocs = docRows.map((r) => ({
+      id: r.id,
+      code: r.doc_code || r.doc_number || null,
+      title: r.title,
+      stage: r.stage,
+      stepRole: r.step_role || '',
+      stepLabel: ROLE_TH[r.step_role] || r.step_role || '',
+    }));
+  }
+
+  let briefs = [];
+  if (scopes.briefs) {
+    const briefRows = await sql`
+      SELECT * FROM decision_briefs
+      WHERE principal = ${principal} AND status <> 'decided'
+      ORDER BY
+        CASE urgency WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+        NULLIF(due, '') ASC NULLS LAST,
+        created_at DESC`;
+    const names = await nameMap(sql);
+    briefs = briefRows.map((b) => formatLineBrief(b, names));
+  }
+
+  const canViewTasks = Boolean(scopes.tasks || scopes.viewAll);
+  let overdueTasks = [];
+  if (canViewTasks) {
+    const deptRows = await sql`SELECT department FROM user_departments WHERE username = ${principal}`;
+    const rawDepts = deptRows.map((r) => r.department);
+    if (pRow.department) rawDepts.push(pRow.department);
+    const pDepts = expandAccess(rawDepts);
+    const taskRows = pDepts.length
+      ? await sql`
+          SELECT DISTINCT t.id, t.code, t.title, t.status, t.due_date
+          FROM tasks t
+          WHERE t.status <> 'done' AND t.due_date IS NOT NULL AND t.due_date < ${today}::date
+            AND (
+              t.created_by = ${principal}
+              OR t.on_behalf_of = ${principal}
+              OR t.department = ANY(${pDepts}::text[])
+              OR EXISTS (SELECT 1 FROM task_people tp WHERE tp.task_id = t.id AND tp.username = ${principal})
+              OR EXISTS (SELECT 1 FROM task_viewers tv WHERE tv.task_id = t.id AND tv.username = ${principal})
+              OR EXISTS (SELECT 1 FROM task_departments td WHERE td.task_id = t.id AND td.department = ANY(${pDepts}::text[]))
+            )`
+      : await sql`
+          SELECT DISTINCT t.id, t.code, t.title, t.status, t.due_date
+          FROM tasks t
+          WHERE t.status <> 'done' AND t.due_date IS NOT NULL AND t.due_date < ${today}::date
+            AND (
+              t.created_by = ${principal}
+              OR t.on_behalf_of = ${principal}
+              OR EXISTS (SELECT 1 FROM task_people tp WHERE tp.task_id = t.id AND tp.username = ${principal})
+              OR EXISTS (SELECT 1 FROM task_viewers tv WHERE tv.task_id = t.id AND tv.username = ${principal})
+            )`;
+    overdueTasks = taskRows;
+  }
+
+  let upcomingMeetings = [];
+  let meetingsNeedingSummary = [];
+  if (scopes.meetings) {
+    const mtgRows = await sql`
+      SELECT m.id, m.code, m.title, m.meets_on, m.meets_at, m.ends_at, m.place, m.status,
+             mcn.summary_sent_at
+      FROM meetings m
+      LEFT JOIN meeting_chair_notes mcn
+        ON mcn.meeting_id = m.id AND mcn.principal = ${principal}
+      WHERE m.status <> 'cancelled'
+        AND m.meets_on BETWEEN ${minus4}::date AND ${plus14}::date
+        AND (
+          m.created_by = ${principal}
+          OR m.on_behalf_of = ${principal}
+          OR EXISTS (
+            SELECT 1 FROM meeting_people mp
+            WHERE mp.meeting_id = m.id AND mp.username = ${principal} AND mp.reply <> 'declined'
+          )
+        )
+      ORDER BY m.meets_on ASC, m.meets_at ASC NULLS LAST`;
+    const nowMs = Date.now();
+    const cutoff72hMs = nowMs - 72 * 3600 * 1000;
+    const minus3 = addDays(today, -3);
+    for (const m of mtgRows) {
+      const on = deskToIsoDate(m.meets_on);
+      const endMs = deskMeetingEndMs(m);
+      if (m.status === 'planned' && on >= today && on <= plus14 && (endMs === null || endMs > nowMs)) {
+        upcomingMeetings.push({
+          id: m.id, code: m.code, title: m.title, meetsOn: on, meetsAt: m.meets_at || null, place: m.place || '',
+        });
+      }
+      if (!m.summary_sent_at) {
+        const endedRecently = m.status === 'held'
+          ? (on >= minus3 && on <= today) || (endMs !== null && endMs >= cutoff72hMs && endMs <= nowMs)
+          : (endMs !== null && endMs <= nowMs && endMs >= cutoff72hMs);
+        if (endedRecently) {
+          meetingsNeedingSummary.push({ id: m.id, code: m.code, title: m.title, meetsOn: on });
+        }
+      }
+    }
+  }
+
+  const isAssistingAnyone = assistingPrincipals(me).length > 0;
+  const hasPending = Boolean(
+    bookingRequests.length || todayAppointments.length || pendingDocs.length
+    || briefs.length || overdueTasks.length || upcomingMeetings.length
+    || meetingsNeedingSummary.length,
+  );
+  if (isSelf && !isAssistingAnyone && !hasPrincipalRole(me) && !hasPending) {
+    const [{ hasAssistants }] = await sql`
+      SELECT EXISTS (
+        SELECT 1 FROM user_assistants WHERE principal = ${me.username} AND active = TRUE
+      ) AS "hasAssistants"`;
+    if (!hasAssistants) {
+      return text('ตอนนี้คุณยังไม่ได้เป็นผู้ช่วยของประธานท่านใด และไม่มีรายการค้างบนโต๊ะประธานค่ะ', MENU);
+    }
+  }
+
+  const pName = deskDisplayName(pRow);
+  const overview = {
+    principal: {
+      username: pRow.username,
+      name: pName,
+      role: pRow.position || '',
+      dept: pRow.department || null,
+      department: pRow.department || null,
+      officeApproval: Boolean(pRow.office_approval),
+    },
+    date: today,
+    isSelf,
+    scopes,
+    bookingRequests,
+    todayAppointments,
+    pendingDocs,
+    briefs,
+    overdueTasks,
+    upcomingMeetings,
+    meetingsNeedingSummary,
+    kpis: {
+      pendingApprovalsCount: scopes.documents ? pendingDocs.length : 0,
+      urgentBriefsCount: scopes.briefs
+        ? briefs.filter((b) => b.status !== 'decided' && b.urgency === 'urgent').length
+        : 0,
+      overdueTasksCount: canViewTasks ? overdueTasks.length : 0,
+      pendingBookingsCount: scopes.schedule ? bookingRequests.length : 0,
+    },
+  };
+
+  return flex(`โต๊ะประธาน · ${pName} ค่ะ`, deskSummaryBubble(overview, siteUrl()), MENU);
+}
+
+async function showChairSchedule(sql, me, arg, today) {
+  let principal;
+  if (arg && String(arg).trim()) {
+    const res = await resolvePrincipalArg(sql, me, arg, 'schedule');
+    if (!res.ok) return text(res.message, MENU);
+    principal = res.principal;
+  } else {
+    principal = assistingPrincipals(me, 'schedule')[0] || me.username;
+  }
+
+  const isActingFor = principal !== me.username;
+  if (isActingFor && !canAssistPrincipal(me, principal, 'schedule')) {
+    return text('ขออภัยค่ะ คุณไม่มีสิทธิ์ดูตารางของท่านนี้ค่ะ', MENU);
+  }
+
+  const [pRow] = await sql`
+    SELECT username, display_name, sheet_name, nickname, position, department
+    FROM users
+    WHERE username = ${principal} AND active = TRUE AND suspended = FALSE`;
+  if (!pRow) return text('ไม่พบข้อมูลผู้บริหารค่ะ', MENU);
+
+  const scope = isActingFor ? scopeForPrincipal(me, principal) : null;
+  const seeGoogleTitles = !isActingFor || Boolean(scope?.seeGoogleTitles);
+
+  const apptRows = await sql`
+    SELECT id, kind, title, place, starts_at, ends_at
+    FROM appointments
+    WHERE owner = ${principal}
+      AND ends_at >= ${deskToStamp(today, '00:00')}::timestamptz
+      AND starts_at < ${deskToStamp(addDays(today, 1), '00:00')}::timestamptz
+    ORDER BY starts_at ASC`;
+  const appointments = apptRows.map((r) => {
+    const s = deskFromStamp(r.starts_at);
+    const e = deskFromStamp(r.ends_at);
+    return {
+      id: r.id,
+      kind: r.kind,
+      title: r.title,
+      place: r.place || '',
+      on: s.on,
+      at: s.at,
+      to: e.at,
+      toTime: e.at,
+    };
+  });
+
+  const plus7 = addDays(today, 7);
+  const mtgRows = await sql`
+    SELECT m.id, m.code, m.title, m.meets_on, m.meets_at, m.ends_at, m.place, m.status
+    FROM meetings m
+    WHERE m.status <> 'cancelled'
+      AND m.meets_on BETWEEN ${today}::date AND ${plus7}::date
+      AND (
+        m.created_by = ${principal}
+        OR m.on_behalf_of = ${principal}
+        OR EXISTS (
+          SELECT 1 FROM meeting_people mp
+          WHERE mp.meeting_id = m.id AND mp.username = ${principal} AND mp.reply <> 'declined'
+        )
+      )
+    ORDER BY m.meets_on ASC, m.meets_at ASC NULLS LAST`;
+
+  const todayMeetings = [];
+  const upcomingMeetings = [];
+  for (const m of mtgRows) {
+    const on = deskToIsoDate(m.meets_on);
+    const shaped = {
+      id: m.id,
+      code: m.code || null,
+      title: m.title,
+      meetsOn: on,
+      meetsAt: m.meets_at || null,
+      endsAt: m.ends_at || null,
+      place: m.place || '',
+    };
+    if (on === today) todayMeetings.push(shaped);
+    else if (m.status === 'planned') upcomingMeetings.push(shaped);
+  }
+
+  let googleList = [];
+  try {
+    const status = await linkStatus(sql, principal);
+    if (status.linked && googleConfigured()) {
+      const got = await googleEvents(sql, principal, today, today, { titles: seeGoogleTitles });
+      googleList = (isActingFor && !seeGoogleTitles)
+        ? (got.events || []).map((ev) => ({
+            on: ev.on,
+            at: ev.at,
+            toOn: ev.toOn,
+            to: ev.to,
+            title: 'ไม่ว่าง (Google Calendar)',
+          }))
+        : (got.events || []);
+    }
+  } catch { /* unreachable Google Calendar does not fail the reply */ }
+
+  const pName = deskDisplayName(pRow);
+  const card = chairScheduleBubble({
+    principal: {
+      username: pRow.username,
+      name: pName,
+      role: pRow.position || '',
+      dept: pRow.department || null,
+    },
+    date: today,
+    seeGoogleTitles,
+    appointments,
+    meetings: todayMeetings,
+    upcomingMeetings,
+    googleEvents: googleList,
+  }, siteUrl());
+
+  return flex(`ตารางวันนี้ · ${pName} ค่ะ`, card, MENU);
+}
+
+async function showBriefs(sql, me, arg) {
+  let targets;
+  if (arg && String(arg).trim()) {
+    const res = await resolvePrincipalArg(sql, me, arg, 'briefs');
+    if (!res.ok) return text(res.message, MENU);
+    targets = [res.principal];
+  } else {
+    targets = [...new Set([me.username, ...assistingPrincipals(me, 'briefs')])];
+  }
+
+  const rows = await sql`
+    SELECT * FROM decision_briefs
+    WHERE principal = ANY(${targets}::text[])
+      AND status IN ('triage', 'ready')
+    ORDER BY
+      CASE urgency WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+      CASE status WHEN 'ready' THEN 0 ELSE 1 END,
+      NULLIF(due, '') ASC NULLS LAST,
+      created_at DESC
+    LIMIT 10`;
+
+  if (!rows.length) {
+    return text('ตอนนี้ไม่มี Decision Brief ที่รอตัดสินใจค่ะ', MENU);
+  }
+
+  const names = await nameMap(sql);
+  const baseUrl = siteUrl();
+  const cards = rows.map((row) => briefCard(formatLineBrief(row, names), {
+    isPrincipal: me.username === row.principal,
+    baseUrl,
+  }));
+  const { bubbles } = fitCarousel(cards);
+  return flex(`Decision Brief รอตัดสินใจ (${rows.length}) ค่ะ`, bubbles, MENU);
+}
+
+async function showBriefCode(sql, me, codeRaw) {
+  const code = String(codeRaw || '').trim().toUpperCase();
+  const [row] = await sql`SELECT * FROM decision_briefs WHERE upper(code) = ${code} LIMIT 1`;
+  if (!row) return text(`ไม่พบ Decision Brief ${code} ค่ะ`, MENU);
+  const allowed = me.username === row.principal
+    || me.username === row.submitted_by
+    || canAssistPrincipal(me, row.principal, 'briefs');
+  if (!allowed) {
+    return text('ขออภัยค่ะ คุณไม่มีสิทธิ์ดู Decision Brief นี้ค่ะ', MENU);
+  }
+  const names = await nameMap(sql);
+  const b = formatLineBrief(row, names);
+  return flex(`${b.code || ''} ${b.title}`.trim(), briefCard(b, {
+    isPrincipal: me.username === b.principal,
+    baseUrl: siteUrl(),
+  }), MENU);
+}
+
+async function decideBriefFromLine(sql, me, briefId, optId) {
+  if (!briefId) return text('ไม่พบ Decision Brief ที่ระบุค่ะ', MENU);
+  const [brief] = await sql`SELECT * FROM decision_briefs WHERE id = ${briefId}`;
+  if (!brief) return text('ไม่พบ Decision Brief นี้แล้วค่ะ', MENU);
+
+  // STRICT PRINCIPAL-ONLY CHECK: zero DB updates if actor is not brief.principal.
+  if (me.username !== brief.principal) {
+    return text('ขออภัยค่ะ เฉพาะเจ้าของเรื่อง (ประธาน) เท่านั้นที่สามารถกดตัดสินใจได้ค่ะ', MENU);
+  }
+  if (brief.status === 'decided') {
+    return text(`เรื่อง "${brief.title}" (${brief.code || brief.id}) ได้ตัดสินใจไปแล้วค่ะ`, MENU);
+  }
+
+  const options = parseBriefArray(brief.options);
+  const matched = options.find((o) => String(o?.id || '') === optId);
+  if (options.length && !matched) {
+    return text('ไม่พบตัวเลือกที่ระบุใน Decision Brief นี้ค่ะ', MENU);
+  }
+  const chosenOption = optId || matched?.id || '';
+  const chosenLabel = matched?.label || chosenOption || 'ยืนยัน';
+
+  const [updated] = await sql`
+    UPDATE decision_briefs
+    SET status        = 'decided',
+        chosen_option = ${chosenOption},
+        decided_at    = now(),
+        updated_at    = now()
+    WHERE id = ${brief.id} AND status <> 'decided'
+    RETURNING *`;
+  if (!updated) {
+    return text(`เรื่อง "${brief.title}" (${brief.code || brief.id}) ได้ตัดสินใจไปแล้วค่ะ`, MENU);
+  }
+
+  const assistants = await notifyAssistantsOf(sql, brief.principal, 'briefs');
+  const notifyTargets = [...new Set([brief.submitted_by, ...assistants].filter((u) => u && u !== me.username))];
+  if (notifyTargets.length) {
+    const { loud, quiet } = await sortRecipients(sql, notifyTargets, {
+      category: 'desk', scope: 'brief', id: brief.id,
+    });
+    const to = loud.concat(quiet);
+    if (to.length) {
+      const pName = me.display_name || me.nickname || me.username;
+      const codePrefix = updated.code ? ` (${updated.code})` : '';
+      const notifTitle = `ตัดสินใจแล้ว${codePrefix}: ${updated.title}`;
+      const notifBody = `${pName} · เลือก: ${chosenLabel}`;
+      const idFor = {};
+      for (const u of to) {
+        idFor[u] = `n_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+      }
+      await sql`
+        INSERT INTO notifications (id, username, task_id, kind, title, body)
+        SELECT i, u, ${null}, ${'desk'}, ${notifTitle}, ${notifBody}
+        FROM unnest(${to.map((u) => idFor[u])}::text[], ${to}::text[]) AS t(i, u)`;
+      if (loud.length) {
+        try {
+          await sendToMany(sql, loud, (u) => ({
+            id: idFor[u],
+            title: notifTitle,
+            body: notifBody,
+            level: 'normal',
+            tag: `brief-${brief.id}`,
+            url: '/#/desk',
+          }));
+        } catch (err) {
+          console.error('[line] brief decide push failed:', String(err?.message || err).slice(0, 200));
+        }
+      }
+    }
+  }
+
+  const names = await nameMap(sql);
+  const formatted = formatLineBrief(updated, names);
+  const card = briefCard(formatted, { isPrincipal: true, baseUrl: siteUrl() });
+  const confirmMsg = `บันทึกการตัดสินใจเรื่อง "${formatted.title}" (${formatted.code || formatted.id}) เรียบร้อยแล้วค่ะ\nมติที่เลือก: ${chosenLabel} ค่ะ`;
+  return [
+    flex(`ตัดสินใจแล้ว: ${formatted.title}`, card),
+    text(confirmMsg, MENU),
+  ];
 }
 
 /** Most urgent first, the same order the website shows. */

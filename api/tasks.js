@@ -1,13 +1,23 @@
 import { getSql, json, noDatabase, hasDatabase, requestUrl } from '../lib/db.js';
 import { currentUser, canEditTasks, cannotAssign } from '../lib/auth.js';
 import { applyPrecedence, clearPrecedence, precedenceOver } from '../lib/availstore.js';
-import { isDepartment, matchUnit } from '../lib/departments.js';
+import { isDepartment, matchUnit, expandAccess } from '../lib/departments.js';
 import {
   isStatus, isPriority, seesEverything, canSeeTask, canPostTo, accessSet,
   canEditTask, canSetStatus, canDeleteTask,
   canManageParts, canCompletePart, canAttach, canRemoveLink,
   linkKind, safeUrl,
 } from '../lib/scope.js';
+import {
+  assistingPrincipals,
+  canAssistPrincipal,
+  actsForOrSelf,
+  scopeForPrincipal,
+  principalDeptsOf,
+  hasViewAllViaAssistant,
+  notifyAssistantsOf,
+  resolveActAs,
+} from '../lib/assistants.js';
 import { sendToMany } from '../lib/push.js';
 import { sortRecipients } from '../lib/notifyprefs.js';
 import { claimOnce } from '../lib/once.js';
@@ -36,6 +46,19 @@ const clean = (v, max) => String(v ?? '').trim().slice(0, max);
 const cleanDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v ?? '')) ? String(v) : null);
 const cleanTime = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v ?? '')) ? String(v) : null);
 
+// json_agg returns parsed JSON through the driver, but a string through some
+// configurations — accept either rather than trusting one.
+const asArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') { try { return JSON.parse(value); } catch { return []; } }
+  return [];
+};
+const asObject = (value) => {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string') { try { return JSON.parse(value) || {}; } catch { return {}; } }
+  return {};
+};
+
 /** See lib/db.js — crossing a timezone here would shift every due date by a day. */
 function toIsoDate(value) {
   if (!value) return null;
@@ -61,6 +84,10 @@ export async function assembled(sql) {
   const rows = await sql`
     SELECT
       t.*,
+      COALESCE(NULLIF(ob.display_name, ''), NULLIF(ob.sheet_name, ''), NULLIF(ob.nickname, ''), ob.username, '') AS on_behalf_of_name,
+      ndg.last_nudge_at,
+      ndg.last_nudge_by,
+      COALESCE(ndg.nudge_count, 0)::int AS nudge_count,
       COALESCE((SELECT json_agg(p.username ORDER BY p.username)
                 FROM task_people p WHERE p.task_id = t.id), '[]') AS people,
       COALESCE((SELECT json_agg(json_build_object(
@@ -84,24 +111,19 @@ export async function assembled(sql) {
       COALESCE((SELECT json_object_agg(p.username, p.via)
                 FROM task_people p WHERE p.task_id = t.id), '{}') AS roles
     FROM tasks t
+    LEFT JOIN users ob ON ob.username = t.on_behalf_of
+    LEFT JOIN LATERAL (
+      SELECT max(n.created_at) AS last_nudge_at,
+             (array_agg(n.sender ORDER BY n.created_at DESC))[1] AS last_nudge_by,
+             count(*)::int AS nudge_count
+      FROM task_nudges n
+      WHERE n.task_id = t.id
+    ) ndg ON true
     ORDER BY
       CASE t.status WHEN 'doing' THEN 0 WHEN 'review' THEN 1 WHEN 'feedback' THEN 2
                     WHEN 'todo' THEN 3 ELSE 4 END,
       CASE t.priority WHEN 'highest' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
       t.due_date NULLS LAST, t.due_time NULLS LAST, t.created_at`;
-
-  // json_agg returns parsed JSON through the driver, but a string through some
-  // configurations — accept either rather than trusting one.
-  const asArray = (value) => {
-    if (Array.isArray(value)) return value;
-    if (typeof value === 'string') { try { return JSON.parse(value); } catch { return []; } }
-    return [];
-  };
-  const asObject = (value) => {
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-    if (typeof value === 'string') { try { return JSON.parse(value) || {}; } catch { return {}; } }
-    return {};
-  };
 
   /**
    * What has been declared more important than each of these.
@@ -133,6 +155,11 @@ export async function assembled(sql) {
     department: t.department || null,
     unit: t.unit || null,
     createdBy: t.created_by,
+    onBehalfOf: t.on_behalf_of || '',
+    onBehalfOfName: t.on_behalf_of_name || '',
+    lastNudgeAt: t.last_nudge_at || null,
+    lastNudgeBy: t.last_nudge_by || '',
+    nudgeCount: Number(t.nudge_count || 0),
     notify: String(t.notify || '').split(',').filter(Boolean),
     createdAt: t.created_at,
     updatedAt: t.updated_at,
@@ -199,6 +226,7 @@ export const withRights = (me, tasks) =>
     mayDelete: canDeleteTask(me, task),
     maySetStatus: canSetStatus(me, task),
     mayAttach: canAttach(me, task),
+    mayNudge: canNudgeTask(me, task),
     // The piece of this task that is this person's own, if any — what the
     // card shows them instead of making them open it to find out.
     myPart: (task.parts || []).find((p) => p.assignee === me?.username) || null,
@@ -292,9 +320,12 @@ async function writeTags(sql, taskId, assignees, departments) {
 }
 
 function readTags(body) {
-  const assignees = Array.isArray(body.assignees)
-    ? body.assignees.map((a) => clean(a, 64)).filter(Boolean)
-    : [];
+  const rawAssignees = [
+    ...(Array.isArray(body.assignees) ? body.assignees : []),
+    ...(body.assignee ? [body.assignee] : []),
+    ...(Array.isArray(body.co) ? body.co : []),
+  ];
+  const assignees = [...new Set(rawAssignees.map((a) => clean(a, 64)).filter(Boolean))];
   const departments = Array.isArray(body.departments)
     ? body.departments
         .map((d) => ({ key: clean(d.key, 32), scope: SCOPES.includes(d.scope) ? d.scope : 'all' }))
@@ -337,9 +368,40 @@ const promoteViewers = (sql, taskId) => sql`
   DELETE FROM task_viewers v USING task_people p
   WHERE v.task_id = ${taskId} AND p.task_id = v.task_id AND p.username = v.username`;
 
+function canNudgeTask(me, task) {
+  if (!me || !task) return false;
+  if (seesEverything(me)) return true;
+  if (task.createdBy === me.username) return true;
+  if (task.onBehalfOf && task.onBehalfOf === me.username) return true;
+  const isHead = Boolean(me.is_head || me.isHead);
+  const myDepts = accessSet(me);
+  const inMyDept =
+    (task.department && myDepts.has(task.department)) ||
+    (task.dept && myDepts.has(task.dept)) ||
+    (task.departments || []).some((d) => myDepts.has(typeof d === 'string' ? d : d?.key));
+  if (isHead && (me.department === 'exec' || myDepts.has('exec') || inMyDept)) return true;
+  if (hasViewAllViaAssistant(me)) return true;
+  const principals = assistingPrincipals(me, 'tasks');
+  if (principals.length) {
+    const pSet = new Set(principals);
+    if (task.onBehalfOf && pSet.has(task.onBehalfOf)) return true;
+    if (task.createdBy && pSet.has(task.createdBy)) return true;
+    if (task.assignee && pSet.has(task.assignee)) return true;
+    if ((task.assignees || []).some((u) => pSet.has(u))) return true;
+    if ((task.co || []).some((u) => pSet.has(u))) return true;
+    const pDepts = new Set(principalDeptsOf(me));
+    if (pDepts.size) {
+      if (task.department && pDepts.has(task.department)) return true;
+      if (task.dept && pDepts.has(task.dept)) return true;
+      if ((task.departments || []).some((d) => pDepts.has(typeof d === 'string' ? d : d?.key))) return true;
+    }
+  }
+  return false;
+}
+
 /** Which setting on the notifications page governs each kind of message. */
 const CATEGORY_OF = {
-  created: 'task_named', part: 'task_named', work: 'task_work', watch: 'task_watch', progress: 'task_watch',
+  created: 'task_named', part: 'task_named', work: 'task_work', watch: 'task_watch', progress: 'task_watch', nudge: 'task_reminder',
 };
 
 async function notifyAssigned(sql, task, usernames, actor, kind, title, body, category) {
@@ -574,6 +636,200 @@ async function handleLink(sql, me, request, url) {
   return json({ error: 'METHOD' }, 405);
 }
 
+async function handleNudge(sql, me, request, url) {
+  const body = await request.json().catch(() => ({}));
+  const id = clean(body.id ?? url.searchParams.get('id'), 64);
+  if (!id) return json({ error: 'ID_REQUIRED' }, 400);
+
+  const task = (await assembled(sql)).find((t) => t.id === id);
+  if (!task) return json({ error: 'NO_SUCH_TASK' }, 404);
+  if (!canNudgeTask(me, task)) return json({ error: 'FORBIDDEN_NUDGE' }, 403);
+
+  const [recent] = await sql`
+    SELECT id,
+           created_at + interval '4 hours' AS next_allowed_at,
+           GREATEST(1, CEIL(EXTRACT(EPOCH FROM (created_at + interval '4 hours' - now()))))::int AS seconds_remaining
+    FROM task_nudges
+    WHERE task_id = ${task.id}
+      AND created_at > now() - interval '4 hours'
+    ORDER BY created_at DESC
+    LIMIT 1`;
+  if (recent) {
+    return json({
+      error: 'NUDGE_COOLDOWN',
+      nextAllowedAt: new Date(recent.next_allowed_at).toISOString(),
+      secondsRemaining: Number(recent.seconds_remaining || 1),
+    }, 429);
+  }
+
+  const candidates = new Set();
+  const roles = task.roles || {};
+  for (const u of task.assignees || []) {
+    if (u && roles[u] !== 'part') candidates.add(u);
+  }
+  if (task.assignee) candidates.add(task.assignee);
+  for (const u of task.co || []) if (u) candidates.add(u);
+  for (const pt of task.parts || []) {
+    if (pt && !pt.done && pt.assignee) candidates.add(pt.assignee);
+  }
+  candidates.delete(me.username);
+
+  const candidateList = [...candidates];
+  const activeRows = candidateList.length
+    ? await sql`SELECT username FROM users WHERE username = ANY(${candidateList}) AND active = true AND suspended = false`
+    : [];
+  const recipients = activeRows.map((r) => r.username);
+  if (!recipients.length) {
+    return json({ error: 'NO_RECIPIENTS' }, 400);
+  }
+
+  const requestedPrincipal = clean(body.principal ?? body.for ?? body.onBehalfOf, 64);
+  let actingPrincipal = null;
+  if (requestedPrincipal && actsForOrSelf(me, requestedPrincipal, null)) {
+    actingPrincipal = requestedPrincipal;
+  } else if (!task.onBehalfOf && task.createdBy !== me.username) {
+    const taskPrincipals = assistingPrincipals(me, 'tasks');
+    const deptPrincipal = (me.assisting || []).find((a) => {
+      if (!a || a.active === false || !a.scopes?.tasks) return false;
+      const depts = a.principalDepts || [];
+      return (
+        (task.department && depts.includes(task.department)) ||
+        (task.dept && depts.includes(task.dept)) ||
+        (task.departments || []).some((d) => depts.includes(typeof d === 'string' ? d : d?.key))
+      );
+    })?.principal || null;
+    const viewAllPrincipal = (me.assisting || []).find(
+      (a) => a && a.active !== false && a.scopes?.viewAll,
+    )?.principal || null;
+    actingPrincipal =
+      taskPrincipals.find((p) => task.createdBy === p) ||
+      deptPrincipal ||
+      taskPrincipals.find((p) =>
+        (task.assignees || []).includes(p) ||
+        (task.viewers || []).includes(p)
+      ) ||
+      viewAllPrincipal ||
+      assistingPrincipals(me, null)[0] ||
+      null;
+  }
+  const principal = task.onBehalfOf || actingPrincipal || me.username;
+
+  const nudgeId = `ndg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const channel = clean(body.channel, 24) || 'bell';
+  const msgText = clean(body.message, 1000);
+
+  const [inserted] = await sql`
+    INSERT INTO task_nudges (id, task_id, sender, principal, recipients, channel, message)
+    VALUES (${nudgeId}, ${task.id}, ${me.username}, ${principal},
+            ${JSON.stringify(recipients)}::jsonb, ${channel}, ${msgText})
+    RETURNING id, task_id, sender, principal, recipients, channel, message, created_at`;
+
+  const [pRow] = principal !== me.username
+    ? await sql`SELECT COALESCE(NULLIF(display_name, ''), NULLIF(sheet_name, ''), NULLIF(nickname, ''), username) AS name FROM users WHERE username = ${principal}`
+    : [null];
+  const senderName = me.display_name || me.sheet_name || me.nickname || me.username;
+  const principalName = pRow?.name || principal;
+
+  const prefix = principal !== me.username
+    ? `${senderName} (ในนาม ${principalName})`
+    : senderName;
+  const dueSuffix = task.dueDate ? ` (กำหนดส่ง ${task.dueDate})` : '';
+  const politeBody = msgText
+    ? `${prefix} ขอติดตามความคืบหน้างานนี้: ${msgText}`
+    : `${prefix} ขอติดตามความคืบหน้างานนี้ค่ะ/ครับ${dueSuffix}`;
+
+  await notifyAssigned(sql, { id: task.id }, recipients, me.username, 'nudge',
+    `ติดตามงาน: ${task.title}`, politeBody, 'task_reminder');
+
+  const ccSet = new Set();
+  const recipientSet = new Set(recipients);
+  const assistantGroups = await Promise.all(
+    recipients.map((u) => notifyAssistantsOf(sql, u, 'tasks')),
+  );
+  for (const list of assistantGroups) {
+    for (const a of list) {
+      if (a && a !== me.username && !recipientSet.has(a)) ccSet.add(a);
+    }
+  }
+  if (ccSet.size) {
+    const ccBody = msgText
+      ? `${prefix} ขอติดตามงานที่เกี่ยวข้องกับผู้บริหารที่คุณช่วยงาน: ${msgText}`
+      : `${prefix} ขอติดตามงานที่เกี่ยวข้องกับผู้บริหารที่คุณช่วยงาน${dueSuffix}`;
+    await notifyAssigned(sql, { id: task.id }, [...ccSet], me.username, 'nudge',
+      `ติดตามงาน (CC): ${task.title}`, ccBody, 'desk');
+  }
+
+  return json({
+    ok: true,
+    nudge: {
+      id: inserted.id,
+      taskId: inserted.task_id,
+      sender: inserted.sender,
+      senderName,
+      principal: inserted.principal,
+      principalName,
+      recipients: asArray(inserted.recipients),
+      channel: inserted.channel || 'bell',
+      message: inserted.message || '',
+      createdAt: inserted.created_at,
+    },
+    recipients,
+  });
+}
+
+async function handleNudgesList(sql, me, url) {
+  const id = clean(url.searchParams.get('id'), 64);
+  if (!id) return json({ error: 'ID_REQUIRED' }, 400);
+
+  const task = (await assembled(sql)).find((t) => t.id === id);
+  if (!task) return json({ error: 'NO_SUCH_TASK' }, 404);
+  if (!canSeeTask(me, task)) return json({ error: 'NOT_YOUR_DEPARTMENT' }, 403);
+
+  const rows = await sql`
+    SELECT n.id, n.task_id, n.sender, n.principal, n.recipients, n.channel, n.message, n.created_at,
+           COALESCE(NULLIF(s.display_name, ''), NULLIF(s.sheet_name, ''), NULLIF(s.nickname, ''), s.username, n.sender) AS sender_name,
+           COALESCE(NULLIF(p.display_name, ''), NULLIF(p.sheet_name, ''), NULLIF(p.nickname, ''), p.username, n.principal) AS principal_name,
+           (n.created_at > now() - interval '4 hours') AS within_cooldown,
+           (n.created_at + interval '4 hours') AS next_allowed_at,
+           GREATEST(0, CEIL(EXTRACT(EPOCH FROM (n.created_at + interval '4 hours' - now()))))::int AS seconds_remaining
+    FROM task_nudges n
+    LEFT JOIN users s ON s.username = n.sender
+    LEFT JOIN users p ON p.username = n.principal
+    WHERE n.task_id = ${task.id}
+    ORDER BY n.created_at DESC`;
+
+  const latest = rows[0] || null;
+  const onCooldown = Boolean(latest && latest.within_cooldown);
+  const nextAllowedAt = onCooldown && latest.next_allowed_at
+    ? new Date(latest.next_allowed_at).toISOString()
+    : null;
+  const secondsRemaining = onCooldown ? Number(latest.seconds_remaining || 0) : 0;
+
+  return json({
+    ok: true,
+    nudges: rows.map((r) => ({
+      id: r.id,
+      taskId: r.task_id,
+      sender: r.sender,
+      senderName: r.sender_name || r.sender,
+      principal: r.principal,
+      principalName: r.principal_name || r.principal,
+      recipients: asArray(r.recipients),
+      channel: r.channel || 'bell',
+      message: r.message || '',
+      createdAt: r.created_at,
+    })),
+    onCooldown,
+    nextAllowedAt,
+    secondsRemaining,
+    cooldown: {
+      onCooldown,
+      nextAllowedAt,
+      secondsRemaining,
+    },
+  });
+}
+
 async function handler(request) {
   if (!hasDatabase) return noDatabase();
 
@@ -596,14 +852,71 @@ async function handler(request) {
     // endpoint rather than adding two more serverless functions.
     if (action === 'part') return await handlePart(sql, me, request, url);
     if (action === 'link') return await handleLink(sql, me, request, url);
+    if (action === 'nudge') {
+      if (request.method === 'POST') return await handleNudge(sql, me, request, url);
+      return json({ error: 'METHOD' }, 405);
+    }
+    if (action === 'nudges') {
+      if (request.method === 'GET') return await handleNudgesList(sql, me, url);
+      return json({ error: 'METHOD' }, 405);
+    }
 
     if (request.method === 'GET') {
+      const targetFor = clean(url.searchParams.get('for'), 64);
+      if (targetFor && !actsForOrSelf(me, targetFor, null)) {
+        return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+      }
+      const askViewAll = url.searchParams.get('viewAll') === '1' || url.searchParams.get('viewAll') === 'true';
+      const targetScope = targetFor && targetFor !== me.username ? scopeForPrincipal(me, targetFor) : null;
+      const allowViewAll = askViewAll && (
+        seesEverything(me) ||
+        (targetFor
+          ? (targetFor === me.username ? hasViewAllViaAssistant(me) : Boolean(targetScope?.viewAll))
+          : hasViewAllViaAssistant(me))
+      );
+
+      const principalDepts = new Set();
+      if (targetFor && !allowViewAll) {
+        if (targetFor === me.username) {
+          for (const d of expandAccess([...(me.departments || []), ...(me.department ? [me.department] : [])])) {
+            principalDepts.add(d);
+          }
+        } else {
+          const link = (me.assisting || []).find((a) => a.principal === targetFor && a.active !== false);
+          if (link && Array.isArray(link.principalDepts) && link.principalDepts.length) {
+            for (const d of link.principalDepts) principalDepts.add(d);
+          } else {
+            const [pUser] = await sql`SELECT department FROM users WHERE username = ${targetFor}`;
+            const pGrantRows = await sql`SELECT department FROM user_departments WHERE username = ${targetFor}`;
+            const raw = [...pGrantRows.map((r) => r.department), ...(pUser?.department ? [pUser.department] : [])];
+            for (const d of expandAccess(raw)) principalDepts.add(d);
+          }
+        }
+      }
+
+      const involvesPrincipal = (task, p) => {
+        if (task.createdBy === p || task.onBehalfOf === p || task.assignee === p) return true;
+        if ((task.assignees || []).includes(p)) return true;
+        if ((task.co || []).includes(p)) return true;
+        if ((task.viewers || []).includes(p)) return true;
+        if ((task.parts || []).some((pt) => pt?.assignee === p)) return true;
+        if (task.department && principalDepts.has(task.department)) return true;
+        if (task.dept && principalDepts.has(task.dept)) return true;
+        if ((task.departments || []).some((d) => principalDepts.has(typeof d === 'string' ? d : d?.key))) return true;
+        return false;
+      };
+
       const all = await assembled(sql);
       const tagged = await myTags(sql, me);
       // Filtering here rather than in SQL keeps one definition of the rule,
       // in lib/scope.js, shared with the client's own display logic.
+      const visible = all.filter((task) => {
+        if (!canSeeTask(me, task)) return false;
+        if (targetFor && !allowViewAll) return involvesPrincipal(task, targetFor);
+        return true;
+      });
       return json({
-        tasks: withTags(withRights(me, all.filter((task) => canSeeTask(me, task))), tagged),
+        tasks: withTags(withRights(me, visible), tagged),
         seesEverything: seesEverything(me),
         myDepartments: [...accessSet(me)],
       });
@@ -654,6 +967,16 @@ async function handler(request) {
       const title = clean(body.title, 200);
       if (!title) return json({ error: 'TITLE_REQUIRED' }, 400);
 
+      const rawOnBehalf = clean(body.onBehalfOf, 64);
+      if (rawOnBehalf && rawOnBehalf !== me.username && !canAssistPrincipal(me, rawOnBehalf, 'tasks')) {
+        return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+      }
+      const onBehalfOf = rawOnBehalf && rawOnBehalf !== me.username ? rawOnBehalf : null;
+      const actAs = onBehalfOf ? await resolveActAs(sql, me, onBehalfOf, 'tasks') : null;
+      if (actAs && !actAs.ok) {
+        return json({ error: actAs.error === 'NO_SUCH_USER' ? 'NO_SUCH_USER' : 'FORBIDDEN_ACT_AS' }, actAs.status);
+      }
+
       if (!await claimOnce(sql, me.username, 'task', body)) return json({ error: 'DUPLICATE_REQUEST' }, 409);
       const id = `t_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
       const notify = (Array.isArray(body.notify) ? body.notify : NOTIFY_KINDS)
@@ -666,8 +989,13 @@ async function handler(request) {
        * department you have no access to is refused rather than quietly
        * redirected — a task that silently moved would be worse than an error.
        */
-      const department = isDepartment(body.department) ? body.department : (me.department || null);
-      if (department && !canPostTo(me, department)) {
+      const fallbackDept = actAs?.effectiveUser?.department || me.department || null;
+      const department = isDepartment(body.department) ? body.department : fallbackDept;
+      const mayPostDept =
+        !department ||
+        canPostTo(me, department) ||
+        Boolean(actAs?.effectiveUser && canPostTo(actAs.effectiveUser, department));
+      if (department && !mayPostDept) {
         return json({ error: 'NOT_YOUR_DEPARTMENT' }, 403);
       }
 
@@ -687,13 +1015,13 @@ async function handler(request) {
 
       await sql`
         INSERT INTO tasks (id, code, title, description, due_date, due_time, status, priority,
-                           department, unit, created_by, notify, start_date, space_id, done_at)
+                           department, unit, created_by, on_behalf_of, notify, start_date, space_id, done_at)
         VALUES (${id}, 'T' || code_pad(nextval('task_code_seq')),
                 ${title}, ${clean(body.description, 4000)},
                 ${cleanDate(body.dueDate)}, ${cleanTime(body.dueTime)},
                 ${startStatus},
                 ${isPriority(body.priority) ? body.priority : 'medium'},
-                ${department}, ${unit}, ${me.username}, ${notify},
+                ${department}, ${unit}, ${me.username}, ${onBehalfOf}, ${notify},
                 ${startDate}, ${space.id}, ${startStatus === 'done' ? new Date() : null})`;
 
       const { assignees, departments } = readTags(body);
@@ -733,19 +1061,65 @@ async function handler(request) {
         });
       }
 
+      const alreadyNotified = new Set([me.username]);
+      const actorName = me.display_name || me.username;
+
       if (notify.includes('created')) {
         const named = expanded.filter((u) => assignees.includes(u));
         await notifyAssigned(sql, { id }, named, me.username, 'created',
-          title, `${me.display_name || me.username} added you to this task.`, 'task_named');
-        await notifyAssigned(sql, { id }, expanded.filter((u) => !named.includes(u)), me.username, 'created',
-          title, `${me.display_name || me.username} tagged your department on this task.`, 'task_dept');
+          title, `${actorName} added you to this task.`, 'task_named');
+        for (const u of named) alreadyNotified.add(u);
+
+        const deptOnly = expanded.filter((u) => !named.includes(u));
+        await notifyAssigned(sql, { id }, deptOnly, me.username, 'created',
+          title, `${actorName} tagged your department on this task.`, 'task_dept');
+        for (const u of deptOnly) alreadyNotified.add(u);
+
+        if (onBehalfOf && !alreadyNotified.has(onBehalfOf)) {
+          await notifyAssigned(sql, { id }, [onBehalfOf], me.username, 'created',
+            title, `${actorName} สร้างงานนี้ในนามของคุณ`, 'desk');
+          alreadyNotified.add(onBehalfOf);
+        }
       }
 
-      const viewers = readViewers(body);
-      if (viewers && viewers.length) {
-        const watching = await writeViewers(sql, id, viewers, me.username);
-        await notifyAssigned(sql, { id }, watching, me.username, 'watch',
-          title, `${me.display_name || me.username} ให้คุณติดตามความคืบหน้างานนี้ (ดูได้อย่างเดียว)`);
+      const initialViewers = readViewers(body) || [];
+      if (onBehalfOf && !initialViewers.includes(onBehalfOf)) {
+        initialViewers.push(onBehalfOf);
+      }
+      if (initialViewers.length) {
+        const watching = await writeViewers(sql, id, initialViewers, me.username);
+        const watchTargets = watching.filter((u) => !alreadyNotified.has(u));
+        if (watchTargets.length) {
+          await notifyAssigned(sql, { id }, watchTargets, me.username, 'watch',
+            title, `${actorName} ให้คุณติดตามความคืบหน้างานนี้ (ดูได้อย่างเดียว)`);
+          for (const u of watchTargets) alreadyNotified.add(u);
+        }
+      }
+
+      if (notify.includes('created')) {
+        const ccPrincipals = [...new Set([...expanded, ...(onBehalfOf ? [onBehalfOf] : [])])];
+        if (ccPrincipals.length) {
+          const ccGroups = await Promise.all(
+            ccPrincipals.map((p) => notifyAssistantsOf(sql, p, 'tasks')),
+          );
+          const ccTargets = [];
+          for (const grp of ccGroups) {
+            for (const a of grp) {
+              if (a && !alreadyNotified.has(a)) {
+                alreadyNotified.add(a);
+                ccTargets.push(a);
+              }
+            }
+          }
+          if (ccTargets.length) {
+            const onBehalfLabel = actAs?.effectiveUser?.display_name || onBehalfOf;
+            const ccBody = onBehalfOf
+              ? `${actorName} สร้างงาน (ในนาม ${onBehalfLabel}) ที่เกี่ยวข้องกับผู้บริหารที่คุณช่วยงาน`
+              : `${actorName} มอบหมายงานที่เกี่ยวข้องกับผู้บริหารที่คุณช่วยงาน`;
+            await notifyAssigned(sql, { id }, ccTargets, me.username, 'created',
+              title, ccBody, 'desk');
+          }
+        }
       }
 
       const all = await assembled(sql);
@@ -790,7 +1164,21 @@ async function handler(request) {
 
       if (body.department !== undefined && body.department !== null &&
           !canPostTo(me, body.department)) {
-        return json({ error: 'NOT_YOUR_DEPARTMENT' }, 403);
+        let allowedViaAssistant = false;
+        if (visible.onBehalfOf && canAssistPrincipal(me, visible.onBehalfOf, 'tasks')) {
+          const actAs = await resolveActAs(sql, me, visible.onBehalfOf, 'tasks');
+          if (actAs.ok && canPostTo(actAs.effectiveUser, body.department)) allowedViaAssistant = true;
+        }
+        if (!allowedViaAssistant && principalDeptsOf(me).includes(body.department)) {
+          const taskPrincipals = assistingPrincipals(me, 'tasks');
+          const matchesTaskPrincipal = taskPrincipals.some((p) =>
+            visible.onBehalfOf === p ||
+            visible.createdBy === p ||
+            (visible.assignees || []).includes(p)
+          );
+          if (matchesTaskPrincipal) allowedViaAssistant = true;
+        }
+        if (!allowedViaAssistant) return json({ error: 'NOT_YOUR_DEPARTMENT' }, 403);
       }
 
       /**

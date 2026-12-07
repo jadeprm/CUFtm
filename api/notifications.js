@@ -50,6 +50,11 @@ async function handler(request) {
     const { mailRequest } = await import('../lib/mailapi.js');
     return mailRequest(request, action, sql, me);
   }
+  // Executive Desk Cockpit (#/desk), Decision Briefs, & Weekly Chair Summary.
+  if (action.indexOf('desk-') === 0) {
+    const { handleDesk } = await import('../lib/desk.js');
+    return handleDesk(request, action, sql, me);
+  }
 
   if (request.method === 'GET') {
     const rows = await sql`

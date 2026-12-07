@@ -11,11 +11,14 @@ import {
 } from '../lib/docregister.js';
 import {
   proposeChain, pendingStep, canAct, canReplaceFile, canSeeDocument,
-  progressOf, progressFraction, signsPdf, isSecretary, ROLE_TH,
+  canPrecheckDocument, progressOf, progressFraction, signsPdf, isSecretary, ROLE_TH,
   isHeadSecretary, canManageSecretaries, canDeleteDocument, pickSecretary,
   canSend, canBounce, isSendingRole, APPROVAL_ROLES, candidatesFor,
   canMoveMark, canRevive,
 } from '../lib/approval.js';
+import {
+  actsForOrSelf, assistingPrincipals, canAssistPrincipal, notifyAssistantsOf,
+} from '../lib/assistants.js';
 import {
   stampSignatures, inspectPdf, looksLikePdf, looksLikePng, pngSize, BOX_KINDS,
   formatThaiDate, sha256Buffer, appendAuditTrail,
@@ -187,7 +190,7 @@ async function handler(request) {
       });
     }
     if (id) return oneDocument(sql, me, id);
-    return listDocuments(sql, me);
+    return listDocuments(sql, me, url);
   }
 
   if (request.method === 'DELETE' && id) return removeDocument(sql, me, id);
@@ -198,11 +201,12 @@ async function handler(request) {
     case 'signature': return saveSignature(sql, me, body);
     case 'propose':   return propose(sql, me, body);
     case 'create':    return createDocument(sql, me, body, request);
+    case 'precheck':  return precheckDocument(sql, me, body, request);
     case 'approve':   return approve(sql, me, body, request);
     case 'reject':    return reject(sql, me, body, request);
     case 'move-mark': return moveMark(sql, me, body);
     case 'revive':    return revive(sql, me, body);
-    case 'replace':   return replaceFile(sql, me, body);
+    case 'replace':   return replaceFile(sql, me, body, request);
     case 'source':    return putSourceFile(sql, me, body);
     // A Word file too big for one request — see putSourcePart.
     case 'source-part': return putSourcePart(sql, me, body);
@@ -243,6 +247,12 @@ const asPeople = (rows) => rows.map((r) => ({
     : (() => { try { return JSON.parse(r.depts); } catch { return []; } })(),
 }));
 
+const delegatesOf = async (sql, username) => {
+  if (!username) return [];
+  const rows = await sql`SELECT owner FROM signature_delegates WHERE delegate = ${username}`;
+  return rows.map((r) => r.owner).filter(Boolean);
+};
+
 const shapeDoc = (d) => ({
   id: d.id,
   title: d.title,
@@ -253,6 +263,10 @@ const shapeDoc = (d) => ({
   department: d.department,
   unit: d.unit,
   createdBy: d.created_by,
+  onBehalfOf: d.on_behalf_of || '',
+  precheckedBy: d.prechecked_by || '',
+  precheckedAt: d.prechecked_at || null,
+  precheckNote: d.precheck_note || '',
   createdAt: d.created_at,
   updatedAt: d.updated_at,
   finishedAt: d.finished_at,
@@ -274,6 +288,8 @@ const shapeStep = (s) => ({
   role: s.role,
   roleLabel: ROLE_TH[s.role] || s.role,
   username: s.username,
+  actedBy: s.acted_by || null,
+  signedBy: s.signed_by || null,
   state: s.state,
   actedAt: s.acted_at,
   comment: s.comment,
@@ -289,17 +305,35 @@ const shapeStep = (s) => ({
   hasToken: Boolean(s.token_hash),
 });
 
-async function listDocuments(sql, me) {
-  const docs = await sql`SELECT * FROM documents ORDER BY updated_at DESC LIMIT 200`;
+async function listDocuments(sql, me, url = null) {
+  const forTarget = clean(url?.searchParams?.get('for') || url?.searchParams?.get('principal'), 64);
+  if (forTarget && !actsForOrSelf(me, forTarget, null)) {
+    return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+  }
+
+  const docs = forTarget
+    ? await sql`
+        SELECT * FROM documents
+        WHERE created_by = ${forTarget}
+           OR on_behalf_of = ${forTarget}
+           OR EXISTS (SELECT 1 FROM doc_steps ds WHERE ds.doc_id = documents.id AND ds.username = ${forTarget})
+        ORDER BY updated_at DESC LIMIT 200`
+    : await sql`SELECT * FROM documents ORDER BY updated_at DESC LIMIT 200`;
   const steps = await sql`SELECT * FROM doc_steps ORDER BY doc_id, position`;
   const byDoc = new Map();
   for (const s of steps) {
     if (!byDoc.has(s.doc_id)) byDoc.set(s.doc_id, []);
     byDoc.get(s.doc_id).push(s);
   }
+  const delegatedOwners = await delegatesOf(sql, me.username);
 
   const visible = docs
-    .filter((d) => canSeeDocument(me, d, byDoc.get(d.id) || []))
+    .filter((d) => {
+      const mine = byDoc.get(d.id) || [];
+      return canSeeDocument(me, d, mine) ||
+        canAct(me, d, mine, delegatedOwners) ||
+        mine.some((s) => s.acted_by === me.username);
+    })
     .map((d) => {
       const mine = byDoc.get(d.id) || [];
       const waiting = pendingStep(mine);
@@ -308,7 +342,8 @@ async function listDocuments(sql, me) {
         steps: mine.map(shapeStep),
         waitingOn: waiting ? (waiting.role === 'external' ? (waiting.ext_name || waiting.ext_email) : waiting.username) : null,
         waitingRole: waiting ? (ROLE_TH[waiting.role] || waiting.role) : null,
-        myTurn: canAct(me, d, mine),
+        myTurn: canAct(me, d, mine, delegatedOwners),
+        mayPrecheck: canPrecheckDocument(me, d, mine),
         progress: progressFraction(d, mine),
         // Which secretary this one lands on. A secretary sees every document
         // in the committee, so without this they cannot pick out the ones that
@@ -331,7 +366,12 @@ async function oneDocument(sql, me, id) {
   const [doc] = await sql`SELECT * FROM documents WHERE id = ${id}`;
   if (!doc) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   let steps = await sql`SELECT * FROM doc_steps WHERE doc_id = ${id} ORDER BY position`;
-  if (!canSeeDocument(me, doc, steps)) return json({ error: 'NOT_ALLOWED' }, 403);
+  const delegatedOwners = await delegatesOf(sql, me.username);
+  if (!canSeeDocument(me, doc, steps) &&
+      !canAct(me, doc, steps, delegatedOwners) &&
+      !steps.some((s) => s.acted_by === me.username)) {
+    return json({ error: 'NOT_ALLOWED' }, 403);
+  }
 
   /**
    * Letters signed under the old rule, put right the first time anybody opens
@@ -406,7 +446,9 @@ async function oneDocument(sql, me, id) {
         jobTitle: isExt ? (st.ext_position || '') : (prof?.position || ''),
       };
     }),
-    mayManageExt: doc.created_by === me.username || isSecretary(me) || me.access === 'admin' || me.access === 'coadmin',
+    mayManageExt: doc.created_by === me.username ||
+      Boolean(doc.on_behalf_of && (doc.on_behalf_of === me.username || canAssistPrincipal(me, doc.on_behalf_of, 'documents'))) ||
+      isSecretary(me) || me.access === 'admin' || me.access === 'coadmin',
     events: events.map((e) => ({
       id: e.id, at: e.at, kind: e.kind, username: e.username,
       actor: e.actor || e.username || null, detail: e.detail, ip: e.ip || null,
@@ -417,11 +459,12 @@ async function oneDocument(sql, me, id) {
     })),
     progress: progressOf(doc, steps),
     fraction: progressFraction(doc, steps),
-    myTurn: canAct(me, doc, steps),
+    myTurn: canAct(me, doc, steps, delegatedOwners),
+    mayPrecheck: canPrecheckDocument(me, doc, steps),
     mayReplace: canReplaceFile(me, doc, steps),
     maySend: canSend(me, doc, steps),
     // Sending it back for a correction — see canBounce in lib/approval.js.
-    mayBounce: canBounce(me, doc, steps),
+    mayBounce: canBounce(me, doc, steps, delegatedOwners),
     mayDelete: canDeleteDocument(me, doc, steps),
     // Putting a corrected file into a letter that was sent back, and getting
     // the signatures already given stamped onto it — see canRevive.
@@ -439,7 +482,12 @@ async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
   const [doc] = await sql`SELECT * FROM documents WHERE id = ${id}`;
   if (!doc) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const steps = await sql`SELECT * FROM doc_steps WHERE doc_id = ${id} ORDER BY position`;
-  if (!canSeeDocument(me, doc, steps)) return json({ error: 'NOT_ALLOWED' }, 403);
+  const delegatedOwners = await delegatesOf(sql, me.username);
+  if (!canSeeDocument(me, doc, steps) &&
+      !canAct(me, doc, steps, delegatedOwners) &&
+      !steps.some((s) => s.acted_by === me.username)) {
+    return json({ error: 'NOT_ALLOWED' }, 403);
+  }
 
   const [row] = await sql`
     SELECT bytes, file_name, mime FROM doc_files WHERE doc_id = ${id} AND kind = ${want}`;
@@ -554,12 +602,22 @@ async function saveSignature(sql, me, body) {
 // ---------------------------------------------------------------------------
 
 async function propose(sql, me, body) {
+  const rawOnBehalfOf = clean(body.onBehalfOf, 64);
+  const onBehalfOf = rawOnBehalfOf && rawOnBehalfOf !== me.username ? rawOnBehalfOf : null;
+  if (onBehalfOf && !canAssistPrincipal(me, onBehalfOf, 'documents')) {
+    return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+  }
+
   const people = asPeople(await rosterFor(sql));
-  const department = isDepartment(body.department) ? body.department : (me.department || null);
+  const actingAs = onBehalfOf ? people.find((p) => p.username === onBehalfOf) : null;
+  if (onBehalfOf && !actingAs) return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+  const effectiveUploader = actingAs || me;
+
+  const department = isDepartment(body.department) ? body.department : (effectiveUploader.department || null);
   const unit = department ? matchUnit(department, body.unit) : null;
   const parent = departmentByKey(department)?.parent || null;
   const rule = await secretaryRule(sql);
-  const chain = proposeChain(me, {
+  const chain = proposeChain(effectiveUploader, {
     people, department, unit, parent,
     sendMode: body.sendMode === 'self' ? 'self' : 'secretary',
     secretaryPick: (options) => pickSecretary(options, { ...rule, department }),
@@ -569,6 +627,7 @@ async function propose(sql, me, body) {
     department,
     unit,
     parent,
+    onBehalfOf: onBehalfOf || null,
     /**
      * Every role, with who can fill it.
      *
@@ -580,7 +639,7 @@ async function propose(sql, me, body) {
     roles: APPROVAL_ROLES.map((role) => ({
       role,
       label: ROLE_TH[role] || role,
-      options: pickList(role, { people, department, unit, uploader: me, parent }),
+      options: pickList(role, { people, department, unit, uploader: effectiveUploader, parent }),
     })),
     steps: chain.map((s) => ({ ...s, roleLabel: ROLE_TH[s.role] || s.role })),
     // Everything needed to let the uploader change who is on it.
@@ -640,6 +699,12 @@ function pickList(role, { people, department, unit, uploader, parent }) {
 }
 
 async function createDocument(sql, me, body, request = null) {
+  const rawOnBehalfOf = clean(body.onBehalfOf, 64);
+  const onBehalfOf = rawOnBehalfOf && rawOnBehalfOf !== me.username ? rawOnBehalfOf : null;
+  if (onBehalfOf && !canAssistPrincipal(me, onBehalfOf, 'documents')) {
+    return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+  }
+
   const title = clean(body.title, 200);
   if (!title) return json({ error: 'TITLE_REQUIRED' }, 400);
 
@@ -657,7 +722,14 @@ async function createDocument(sql, me, body, request = null) {
               WHERE username = ${me.username}`;
     me.full_name = fullName;
   }
-  if (!me.full_name) return json({ error: 'FULL_NAME_REQUIRED' }, 400);
+  let principalRow = null;
+  if (onBehalfOf) {
+    [principalRow] = await sql`
+      SELECT username, full_name, department FROM users
+      WHERE username = ${onBehalfOf} AND active = true AND suspended = false`;
+    if (!principalRow) return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+  }
+  if (!me.full_name && !principalRow?.full_name) return json({ error: 'FULL_NAME_REQUIRED' }, 400);
 
   const got = await resolvePdfInput(sql, me, body);
   if (got.error) return json({ error: got.error, limit: got.limit, size: got.size }, got.status || 400);
@@ -690,7 +762,8 @@ async function createDocument(sql, me, body, request = null) {
     return json({ error: 'BAD_CHAIN_END' }, 400);
   }
   const lastStep = steps[steps.length - 1];
-  if (sendMode === 'self' && (lastStep.role !== 'sender' || lastStep.username !== me.username)) {
+  const validSenders = onBehalfOf ? [me.username, onBehalfOf] : [me.username];
+  if (sendMode === 'self' && (lastStep.role !== 'sender' || !validSenders.includes(lastStep.username))) {
     return json({ error: 'SENDER_MUST_BE_YOU' }, 400);
   }
   if (sendMode === 'secretary' && lastStep.role !== 'secretary') {
@@ -807,16 +880,16 @@ async function createDocument(sql, me, body, request = null) {
     boxesOf(s).some((m) => Math.round(m.page || 1) < 1 || Math.round(m.page || 1) > pages));
   if (offPage.length) return json({ error: 'MARK_OFF_PAGE', pages }, 400);
 
-  const department = isDepartment(body.department) ? body.department : (me.department || null);
+  const department = isDepartment(body.department) ? body.department : (principalRow?.department || me.department || null);
   const unit = department ? matchUnit(department, body.unit) : null;
   const id = newId('doc');
 
   await sql`
     INSERT INTO documents (id, title, note, recipient, priority, stage, department, unit,
-                           created_by, send_mode, recipient_email, internal_unit)
+                           created_by, on_behalf_of, send_mode, recipient_email, internal_unit)
     VALUES (${id}, ${title}, ${clean(body.note, 2000)}, ${clean(body.recipient, 200)},
             ${PRIORITIES.includes(body.priority) ? body.priority : 'medium'},
-            'approving', ${department}, ${unit}, ${me.username},
+            'approving', ${department}, ${unit}, ${me.username}, ${onBehalfOf},
             ${sendMode}, ${email}, ${internalUnit})`;
 
   const origSha = sha256Buffer(got.buffer);
@@ -835,13 +908,13 @@ async function createDocument(sql, me, body, request = null) {
     const first = boxes[0] || {};
 
     /**
-     * The author's own step is already done the moment it is created.
-     *
-     * Nobody grants the author permission to sign their own letter, so this
-     * step exists to carry a signature, not to wait for one. Leaving it
-     * 'waiting' would park every such document on its own writer.
+     * The author's own step is already done the moment it is created, ONLY
+     * when the uploader themselves is the named author. When an assistant
+     * drafts on behalf of a principal (`onBehalfOf`), the principal's own
+     * signature step remains 'waiting' until the principal (or an explicit
+     * signature delegate) approves/signs it.
      */
-    const isAuthor = role === 'author';
+    const isAuthor = role === 'author' && step.username === me.username;
     const isExt = role === 'external';
     const stepId = newId('st');
     const extName = isExt ? clean(step.extName || step.ext_name, 120) : null;
@@ -866,7 +939,8 @@ async function createDocument(sql, me, body, request = null) {
     }
   }
 
-  await note(sql, id, 'created', me.username, title, { request });
+  await note(sql, id, 'created', me.username,
+    onBehalfOf ? `${title} (ในนาม ${onBehalfOf})` : title, { request });
 
   /**
    * The เลขรันเอกสาร, taken the moment the letter is submitted.
@@ -882,7 +956,7 @@ async function createDocument(sql, me, body, request = null) {
    * document being submitted, and the next stage tries again.
    */
   const numbering = await issueNumber(sql, {
-    id, department, unit, title, created_by: me.username,
+    id, department, unit, title, created_by: me.username, on_behalf_of: onBehalfOf,
   }, REGISTER_STATUS.approving);
 
   /**
@@ -893,7 +967,7 @@ async function createDocument(sql, me, body, request = null) {
    * author step may be the only signing one, possibly never.
    */
   const createdSteps = await sql`SELECT * FROM doc_steps WHERE doc_id = ${id} ORDER BY position`;
-  if (steps.some((s) => clean(s.role, 20) === 'author')) {
+  if (createdSteps.some((s) => s.state === 'approved')) {
     await rebuildSigned(sql, id, createdSteps);
   }
 
@@ -911,7 +985,7 @@ async function createDocument(sql, me, body, request = null) {
     const [docRow] = await sql`SELECT * FROM documents WHERE id = ${id}`;
     await issueExternalInvite(sql, docRow, firstRow, me);
     await tellPeople(sql, {
-      usernames: watchers,
+      usernames: [onBehalfOf, ...watchers],
       docId: id,
       priority: body.priority,
       title: `${urgencyTag(body.priority)}ส่งคำเชิญผู้ลงนามภายนอก: ${title}`,
@@ -919,8 +993,9 @@ async function createDocument(sql, me, body, request = null) {
     });
   } else if (firstRow) {
     const checking = clean(firstRow.role, 20) === 'secretaryCheck';
+    const firstAssistants = await notifyAssistantsOf(sql, firstRow.username, 'documents');
     await tellPeople(sql, {
-      usernames: [firstRow.username, ...watchers],
+      usernames: [firstRow.username, ...firstAssistants, ...watchers],
       actor: firstRow.username,
       docId: id,
       priority: body.priority,
@@ -928,6 +1003,15 @@ async function createDocument(sql, me, body, request = null) {
       body: `${me.display_name || me.username} ส่งเอกสาร` +
         (checking ? 'ให้คุณตรวจก่อนส่งต่อให้ผู้ลงนาม' : 'ให้คุณลงนาม/อนุมัติ') + numberTag,
     });
+    if (onBehalfOf && onBehalfOf !== firstRow.username) {
+      await tellPeople(sql, {
+        usernames: [onBehalfOf],
+        docId: id,
+        priority: body.priority,
+        title: `สร้างเอกสารในนามของคุณ: ${title}`,
+        body: `${me.display_name || me.username} สร้างเอกสารในนามของคุณแล้ว${numberTag}`,
+      });
+    }
   }
 
   /**
@@ -952,7 +1036,7 @@ async function createDocument(sql, me, body, request = null) {
     });
   }
 
-  return json({ ok: true, id, pages, numbering }, 201);
+  return json({ ok: true, id, pages, numbering, onBehalfOf: onBehalfOf || null }, 201);
 }
 
 /**
@@ -988,16 +1072,18 @@ async function createDocument(sql, me, body, request = null) {
  * Anybody who would rather have everything in LINE can still ask for the daily
  * digest, which is one message rather than eighty.
  */
-async function tellPeople(sql, { usernames, title, body, docId, priority, urgent, actor }) {
+async function tellPeople(sql, { usernames, title, body, docId, priority, urgent, actor, category = 'document' }) {
   const asked = [...new Set(usernames.filter(Boolean))];
   if (!asked.length) return { told: 0 };
+
+  const notifKind = category === 'desk' ? 'desk' : 'document';
 
   /**
    * Their settings first. The person whose turn it is still gets the bell
    * even with documents switched off — a document waiting on somebody who
    * cannot see that it is waiting stops the whole chain.
    */
-  const heard = await sortRecipients(sql, asked, { category: 'document', scope: 'doc', id: docId });
+  const heard = await sortRecipients(sql, asked, { category, scope: 'doc', id: docId });
   const turn = [].concat(actor || []).filter(Boolean);
   const quiet = heard.quiet.concat(heard.off.filter((u) => turn.includes(u)));
   const loud = heard.loud;
@@ -1007,7 +1093,7 @@ async function tellPeople(sql, { usernames, title, body, docId, priority, urgent
   const ids = people.map(() => newId('n'));
   await sql`
     INSERT INTO notifications (id, username, task_id, kind, title, body)
-    SELECT i, u, ${docId}, 'document', ${clean(title, 200)}, ${clean(body, 500)}
+    SELECT i, u, ${docId}, ${notifKind}, ${clean(title, 200)}, ${clean(body, 500)}
     FROM unnest(${ids}::text[], ${people}::text[]) AS t(i, u)`;
 
   const link = pageLink('docs');
@@ -1102,12 +1188,71 @@ async function loadFor(sql, id) {
   return { doc, steps };
 }
 
+async function precheckDocument(sql, me, body, request = null) {
+  const found = await loadFor(sql, clean(body.id, 64));
+  if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
+  const { doc, steps } = found;
+
+  if (!canPrecheckDocument(me, doc, steps)) return json({ error: 'NOT_ALLOWED' }, 403);
+
+  const precheckNote = clean(body.note, 1000);
+  const [updated] = await sql`
+    UPDATE documents
+       SET prechecked_by = ${me.username},
+           prechecked_at = now(),
+           precheck_note = ${precheckNote},
+           updated_at = now()
+     WHERE id = ${doc.id}
+     RETURNING prechecked_by, prechecked_at, precheck_note`;
+
+  await note(sql, doc.id, 'prechecked', me.username, precheckNote, { request });
+
+  const waiting = pendingStep(steps) ||
+    [...steps].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).find((s) => s.state === 'active') || null;
+  const assisted = new Set(assistingPrincipals(me, 'documents'));
+  const targets = [
+    waiting && waiting.role !== 'external' && waiting.username && assisted.has(waiting.username)
+      ? waiting.username
+      : null,
+    doc.on_behalf_of && assisted.has(doc.on_behalf_of) ? doc.on_behalf_of : null,
+  ].filter((u) => u && u !== me.username);
+
+  if (targets.length) {
+    const actorName = me.display_name || me.nickname || me.username;
+    const bodyText = [
+      `${actorName} ตรวจทานเอกสารเบื้องต้นแล้ว พร้อมให้คุณพิจารณา/ลงนาม`,
+      precheckNote ? `หมายเหตุ: ${precheckNote}` : '',
+      doc.doc_number ? `เลขที่ ${doc.doc_number}` : '',
+    ].filter(Boolean).join(' · ');
+
+    await tellPeople(sql, {
+      usernames: targets,
+      docId: doc.id,
+      priority: doc.priority,
+      category: 'desk',
+      title: `${urgencyTag(doc.priority)}เลขาตรวจทานเอกสารแล้ว: ${doc.title}`,
+      body: bodyText,
+    });
+  }
+
+  return json({
+    ok: true,
+    id: doc.id,
+    stage: doc.stage,
+    precheckedBy: updated?.prechecked_by || me.username,
+    precheckedAt: updated?.prechecked_at || new Date().toISOString(),
+    precheckNote: updated?.precheck_note ?? precheckNote,
+    waitingOn: waiting ? waiting.username : null,
+  });
+}
+
 async function approve(sql, me, body, request = null) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const { doc, steps } = found;
 
-  if (!canAct(me, doc, steps)) return json({ error: 'NOT_YOUR_TURN' }, 403);
+  const delegatedOwners = await delegatesOf(sql, me.username);
+  if (!canAct(me, doc, steps, delegatedOwners)) return json({ error: 'NOT_YOUR_TURN' }, 403);
   const step = pendingStep(steps);
   const standingIn = step.username !== me.username;
 
@@ -1145,10 +1290,7 @@ async function approve(sql, me, body, request = null) {
    * person may act for them, and the history says whether there was one.
    */
   const signer = step.username;
-  const [standing] = standingIn
-    ? await sql`SELECT 1 FROM signature_delegates
-                WHERE owner = ${step.username} AND delegate = ${me.username}`
-    : [];
+  const standing = standingIn && delegatedOwners.includes(step.username);
 
   let signature = null;
   let stepInlinePng = null;
@@ -1246,15 +1388,16 @@ async function approve(sql, me, body, request = null) {
     const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
     await issueExternalInvite(sql, doc, next, uploader || me);
     await tellPeople(sql, {
-      usernames: [doc.created_by, ...watchers],
+      usernames: [doc.created_by, doc.on_behalf_of, ...watchers],
       docId: doc.id,
       priority: doc.priority,
       title: `${urgencyTag(doc.priority)}ส่งคำเชิญผู้ลงนามภายนอก: ${doc.title}`,
       body: `ส่งอีเมลให้ ${next.ext_name} (${next.ext_email}) ลงนามแล้ว`,
     });
   } else if (next) {
+    const nextAssistants = await notifyAssistantsOf(sql, next.username, 'documents');
     await tellPeople(sql, {
-      usernames: [next.username, ...watchers],
+      usernames: [next.username, ...nextAssistants, ...watchers],
       actor: next.username,
       docId: doc.id,
       priority: doc.priority,
@@ -1270,8 +1413,11 @@ async function approve(sql, me, body, request = null) {
         : `${me.display_name || me.username} ${clean(step.role, 20) === 'secretaryCheck' ? 'ตรวจเอกสารแล้ว' : 'อนุมัติแล้ว'} ถึงคิวของคุณ`,
     });
   } else {
+    const oboAssistants = doc.on_behalf_of
+      ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+      : [];
     await tellPeople(sql, {
-      usernames: [doc.created_by, ...watchers],
+      usernames: [doc.created_by, doc.on_behalf_of, ...oboAssistants, ...watchers],
       docId: doc.id,
       priority: doc.priority,
       title: `เอกสารอนุมัติครบแล้ว: ${doc.title}`,
@@ -1301,6 +1447,9 @@ async function approve(sql, me, body, request = null) {
 async function issueNumber(sql, doc, status = REGISTER_STATUS.secretary) {
   const [uploader] = await sql`
     SELECT full_name, display_name, username FROM users WHERE username = ${doc.created_by}`;
+  const [principal] = doc.on_behalf_of
+    ? await sql`SELECT full_name, display_name, username FROM users WHERE username = ${doc.on_behalf_of}`
+    : [];
   const dept = departmentByKey(doc.department);
 
   const result = await registerDocument({
@@ -1308,7 +1457,7 @@ async function issueNumber(sql, doc, status = REGISTER_STATUS.secretary) {
     unit: doc.unit || null,
     title: doc.title,
     status,
-    responsible: uploader?.full_name || uploader?.display_name || doc.created_by,
+    responsible: uploader?.full_name || principal?.full_name || uploader?.display_name || doc.created_by,
   });
 
   if (result.ok) {
@@ -1507,8 +1656,22 @@ async function revive(sql, me, body) {
     const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
     await issueExternalInvite(sql, doc, next, uploader || me);
   }
+  const nextAssistants = next && next.role !== 'external' && next.username
+    ? await notifyAssistantsOf(sql, next.username, 'documents')
+    : [];
+  const oboAssistants = doc.on_behalf_of
+    ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+    : [];
   await tellPeople(sql, {
-    usernames: [doc.created_by, next && next.role !== 'external' ? next.username : null, ...restored, ...watchers],
+    usernames: [
+      doc.created_by,
+      doc.on_behalf_of,
+      next && next.role !== 'external' ? next.username : null,
+      ...nextAssistants,
+      ...oboAssistants,
+      ...restored,
+      ...watchers,
+    ],
     actor: next && next.role !== 'external' ? next.username : null,
     docId: doc.id,
     priority: doc.priority,
@@ -1658,17 +1821,24 @@ async function reject(sql, me, body, request = null) {
    * eyes on a letter before it leaves the university, and they were the ones
    * finding the mistakes with no way to say so.
    */
-  if (!canBounce(me, doc, steps)) return json({ error: 'NOT_YOUR_TURN' }, 403);
+  const delegatedOwners = await delegatesOf(sql, me.username);
+  if (!canBounce(me, doc, steps, delegatedOwners)) return json({ error: 'NOT_YOUR_TURN' }, 403);
 
   const comment = clean(body.comment, 1000);
   if (!comment) return json({ error: 'REASON_REQUIRED' }, 400);
 
   const step = pendingStep(steps);
-  await sql`UPDATE doc_steps SET state = 'rejected', acted_at = now(), comment = ${comment},
-              acted_by = ${step.username === me.username ? null : me.username}
-            WHERE id = ${step.id}`;
+  const standingIn = Boolean(step && step.username && step.username !== me.username);
+  if (step) {
+    await sql`UPDATE doc_steps SET state = 'rejected', acted_at = now(), comment = ${comment},
+                acted_by = ${standingIn ? me.username : null}
+              WHERE id = ${step.id}`;
+  }
   await sql`UPDATE documents SET stage = 'rejected', updated_at = now() WHERE id = ${doc.id}`;
   await note(sql, doc.id, 'rejected', me.username, comment, { request });
+  if (standingIn) {
+    await note(sql, doc.id, 'acted_for', me.username, `ตีกลับแทน ${step.username}`, { request });
+  }
 
   /**
    * The file goes, the reason stays.
@@ -1710,8 +1880,11 @@ async function reject(sql, me, body, request = null) {
    * meant to solve.
    */
   const watchers = await secretaries(sql);
+  const oboAssistants = doc.on_behalf_of
+    ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+    : [];
   await tellPeople(sql, {
-    usernames: [doc.created_by, ...watchers],
+    usernames: [doc.created_by, doc.on_behalf_of, ...oboAssistants, ...watchers],
     actor: doc.created_by,
     docId: doc.id,
     priority: doc.priority,
@@ -1732,7 +1905,7 @@ async function reject(sql, me, body, request = null) {
  * anyone who has already signed is told, because they signed something that
  * has since changed.
  */
-async function replaceFile(sql, me, body) {
+async function replaceFile(sql, me, body, request = null) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const { doc, steps } = found;
@@ -1753,15 +1926,35 @@ async function replaceFile(sql, me, body) {
       SET bytes = EXCLUDED.bytes, byte_size = EXCLUDED.byte_size,
           pages = EXCLUDED.pages, sha256 = EXCLUDED.sha256, updated_at = now()`;
 
+  const waiting = pendingStep(steps);
+  const standingIn = Boolean(
+    waiting && waiting.username && waiting.username !== me.username &&
+    canAssistPrincipal(me, waiting.username, 'documents'),
+  );
+  if (standingIn) {
+    await sql`UPDATE doc_steps SET acted_by = ${me.username} WHERE id = ${waiting.id}`;
+  }
+
   const stamped = await rebuildSigned(sql, doc.id, steps);
   await sql`UPDATE documents SET updated_at = now() WHERE id = ${doc.id}`;
-  await note(sql, doc.id, 'replaced', me.username, clean(body.comment, 1000));
+  await note(sql, doc.id, 'replaced', me.username,
+    [clean(body.comment, 1000), standingIn ? `ดำเนินการแทน ${waiting.username}` : ''].filter(Boolean).join(' · '),
+    { request });
 
   const alreadySigned = steps.filter((s) => s.state === 'approved').map((s) => s.username);
-  const waiting = pendingStep(steps);
   const watchers = await secretaries(sql);
+  const waitingAssistants = waiting?.username
+    ? await notifyAssistantsOf(sql, waiting.username, 'documents')
+    : [];
   await tellPeople(sql, {
-    usernames: [doc.created_by, ...alreadySigned, waiting?.username, ...watchers],
+    usernames: [
+      doc.created_by,
+      doc.on_behalf_of,
+      ...alreadySigned,
+      waiting?.username,
+      ...waitingAssistants,
+      ...watchers,
+    ],
     actor: waiting?.username,
     docId: doc.id,
     priority: doc.priority,
@@ -1785,7 +1978,8 @@ async function putSourceFile(sql, me, body) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const { doc, steps } = found;
-  const bounced = doc.stage === 'rejected' && doc.created_by === me.username;
+  const bounced = doc.stage === 'rejected' &&
+    (doc.created_by === me.username || doc.on_behalf_of === me.username);
   if (!canReplaceFile(me, doc, steps) && !bounced) return json({ error: 'NOT_ALLOWED' }, 403);
 
   if (body.remove) {
@@ -1822,8 +2016,10 @@ async function putSourcePart(sql, me, body) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const { doc, steps } = found;
-  const bounced = doc.stage === 'rejected' && doc.created_by === me.username;
-  const writing = doc.created_by === me.username && doc.stage === 'draft';
+  const bounced = doc.stage === 'rejected' &&
+    (doc.created_by === me.username || doc.on_behalf_of === me.username);
+  const writing = (doc.created_by === me.username || doc.on_behalf_of === me.username) &&
+    doc.stage === 'draft';
   if (!canReplaceFile(me, doc, steps) && !bounced && !writing) {
     return json({ error: 'NOT_ALLOWED' }, 403);
   }
@@ -2051,8 +2247,16 @@ async function markSent(sql, me, body) {
 
   // Nobody needs telling what they themselves just did, so a writer who sent
   // their own letter gets no notice; the secretaries watching still do.
+  const oboAssistants = doc.on_behalf_of
+    ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+    : [];
   await tellPeople(sql, {
-    usernames: [doc.created_by === me.username ? null : doc.created_by, ...(await secretaries(sql))],
+    usernames: [
+      doc.created_by === me.username ? null : doc.created_by,
+      doc.on_behalf_of === me.username ? null : doc.on_behalf_of,
+      ...oboAssistants.filter((u) => u !== me.username),
+      ...(await secretaries(sql)),
+    ],
     docId: doc.id,
     priority: doc.priority,
     title: `ส่งเอกสารแล้ว: ${doc.title}`,
@@ -2214,8 +2418,9 @@ async function reassignSecretary(sql, me, body) {
   await sql`UPDATE doc_steps SET username = ${target.username} WHERE id = ${step.id}`;
   await note(sql, doc.id, 'reassigned', me.username, `${before} → ${target.username}`);
 
+  const targetAssistants = await notifyAssistantsOf(sql, target.username, 'documents');
   await tellPeople(sql, {
-    usernames: [target.username],
+    usernames: [target.username, ...targetAssistants],
     actor: target.username,
     docId: doc.id,
     priority: doc.priority,
@@ -2302,7 +2507,7 @@ async function removeDocument(sql, me, id) {
   const watchers = await secretaries(sql);
   await sql`DELETE FROM documents WHERE id = ${id}`;
   await tellPeople(sql, {
-    usernames: watchers,
+    usernames: [doc.on_behalf_of === me.username ? null : doc.on_behalf_of, ...watchers],
     docId: id,
     priority: doc.priority,
     title: `เอกสารถูกยกเลิก: ${doc.title}`,
@@ -2565,8 +2770,11 @@ async function extAct(sql, request, body) {
       await updateRegisterStatus({ tab: doc.doc_tab, number: doc.doc_number, status: REGISTER_STATUS.rejected });
     }
     const watchers = await secretaries(sql);
+    const oboAssistants = doc.on_behalf_of
+      ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+      : [];
     await tellPeople(sql, {
-      usernames: [doc.created_by, ...watchers],
+      usernames: [doc.created_by, doc.on_behalf_of, ...oboAssistants, ...watchers],
       actor: doc.created_by,
       docId: doc.id,
       priority: doc.priority,
@@ -2630,15 +2838,16 @@ async function extAct(sql, request, body) {
     const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
     await issueExternalInvite(sql, doc, next, uploader);
     await tellPeople(sql, {
-      usernames: [doc.created_by, ...watchers],
+      usernames: [doc.created_by, doc.on_behalf_of, ...watchers],
       docId: doc.id,
       priority: doc.priority,
       title: `${urgencyTag(doc.priority)}ส่งคำเชิญผู้ลงนามภายนอก: ${doc.title}`,
       body: `${step.ext_name || step.ext_email} ลงนามแล้ว · ส่งอีเมลให้ ${next.ext_name} (${next.ext_email}) ต่อแล้ว`,
     });
   } else if (next) {
+    const nextAssistants = await notifyAssistantsOf(sql, next.username, 'documents');
     await tellPeople(sql, {
-      usernames: [next.username, doc.created_by, ...watchers],
+      usernames: [next.username, ...nextAssistants, doc.created_by, doc.on_behalf_of, ...watchers],
       actor: next.username,
       docId: doc.id,
       priority: doc.priority,
@@ -2648,8 +2857,11 @@ async function extAct(sql, request, body) {
         : `${step.ext_name || step.ext_email} ลงนามแล้ว ถึงคิวของคุณ`,
     });
   } else {
+    const oboAssistants = doc.on_behalf_of
+      ? await notifyAssistantsOf(sql, doc.on_behalf_of, 'documents')
+      : [];
     await tellPeople(sql, {
-      usernames: [doc.created_by, ...watchers],
+      usernames: [doc.created_by, doc.on_behalf_of, ...oboAssistants, ...watchers],
       docId: doc.id,
       priority: doc.priority,
       title: `ลงนามครบแล้ว: ${doc.title}`,
@@ -2661,7 +2873,9 @@ async function extAct(sql, request, body) {
 }
 
 function canManageExternal(me, doc) {
-  return doc.created_by === me.username || isSecretary(me) || me.access === 'admin' || me.access === 'coadmin';
+  return doc.created_by === me.username ||
+    Boolean(doc.on_behalf_of && (doc.on_behalf_of === me.username || canAssistPrincipal(me, doc.on_behalf_of, 'documents'))) ||
+    isSecretary(me) || me.access === 'admin' || me.access === 'coadmin';
 }
 
 async function extResend(sql, me, body, request = null) {

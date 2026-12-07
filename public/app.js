@@ -49,6 +49,10 @@
     calShowEvents: true,
     calRange: 7,
     calMineOnly: false,
+    deskPrincipal: '',
+    deskTab: 'today',
+    deskViewAll: false,
+    schedFor: '',
   };
 
   /**
@@ -148,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-04a';
+  var APP_VERSION = '2026-12-07a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -1400,6 +1404,10 @@
         return;
       }
 
+      if (state.data.officeApproval) {
+        box.appendChild(h('div', { class: 'notice', text: t('bookPublicApprovalNotice') }));
+      }
+
       var free = state.data.slots;
       if (!free.length) {
         box.appendChild(h('p', { class: 'muted-line', text: t('bookPublicNone') }));
@@ -1465,6 +1473,9 @@
     function drawForm() {
       clear(box);
       box.appendChild(head());
+      if (state.data && state.data.officeApproval) {
+        box.appendChild(h('div', { class: 'notice', text: t('bookPublicApprovalNotice') }));
+      }
       var sl = state.slot;
       box.appendChild(h('div', { class: 'pb-chosen' }, [
         h('b', { text: whenWording(sl.on, sl.at, sl.to) }),
@@ -1526,12 +1537,18 @@
     function drawDone(d) {
       clear(box);
       box.appendChild(head());
-      box.appendChild(h('div', { class: 'notice ok', text: t('bookPublicDone') }));
+      box.appendChild(h('div', { class: 'notice ' + (d && d.pending ? 'warn' : 'ok'),
+        text: d && d.pending ? t('bookPublicPendingDone') : t('bookPublicDone') }));
       box.appendChild(h('div', { class: 'pb-chosen' }, [
         h('b', { text: whenWording(d.slot.on, d.slot.at, d.slot.to) }),
         d.slot.place ? h('small', { text: d.slot.place }) : null,
       ].filter(Boolean)));
-      box.appendChild(h('p', { class: 'hint', text: t('bookPublicDoneMail') }));
+      box.appendChild(h('p', { class: 'hint', text: d && d.pending ? t('bookPublicPendingWait') : t('bookPublicDoneMail') }));
+      if (d && d.pending && d.cancelUrl) {
+        box.appendChild(h('p', {}, [
+          h('a', { class: 'btn sm', href: d.cancelUrl, text: t('bookPublicCancelLink') }),
+        ]));
+      }
     }
 
     api('/api/calendar?book=' + encodeURIComponent(token))
@@ -2109,6 +2126,8 @@
     image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4.5 4 3.5 2.5-2 4.5 3.5"/>',
     mail: '<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4 7l8 6 8-6"/>',
     metoo: '<circle cx="10" cy="8.5" r="3.2"/><path d="M4 19.5c.6-3.3 3-5.2 6-5.2 1.3 0 2.5.3 3.4 1"/><path d="M18 13v6M15 16h6"/>',
+    briefcase: '<rect x="3.5" y="7" width="17" height="13" rx="2"/><path d="M8.5 7V5a2 2 0 012-2h3a2 2 0 012 2v2"/><path d="M3.5 12.5h17"/>',
+    send: '<path d="M21 3L10 14M21 3l-6 18-4-7-7-4z"/>',
   };
   function icon(name, cls) {
     var span = document.createElement('span');
@@ -2283,7 +2302,7 @@
       return sp ? sp.name : t('spaces');
     }
     return t({
-      home: 'navHome', schedule: 'navSchedule', requests: 'navRequests',
+      home: 'navHome', desk: 'navDesk', schedule: 'navSchedule', requests: 'navRequests',
       work: 'navWork', calendar: 'navCalendar', docs: 'navDocs', announce: 'navAnnounce',
       admin: 'navAdmin', profile: 'profile', links: 'navLinks',
       account: 'navAccount', guide: 'navGuide', control: 'navControl',
@@ -2296,6 +2315,7 @@
     if (S.page === 'home' || S.page === 'schedule') {
       return fmtDate(todayIso(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     }
+    if (S.page === 'desk') return t('deskSubtitle');
     if (S.page === 'work' && S.dept) return deptLabel(S.dept);
     if (S.page === 'space') { var sp = spaceBy(S.spaceId); return sp && sp.description ? sp.description : ''; }
     return '';
@@ -2418,7 +2438,7 @@
     // On a phone, the drawer also carries the pages that have no room in the bar.
     if (isPhone()) {
       // The calendar is in the bar now (it opens my schedule, with the committee calendar a tab away).
-      var pages = [['shelf', 'navShelf', 'folder'], ['mail', 'navMail', 'mail'],
+      var pages = [['desk', 'navDesk', 'briefcase'], ['shelf', 'navShelf', 'folder'], ['mail', 'navMail', 'mail'],
         ['announce', 'navAnnounce', 'megaphone', S.canManage],
         ['requests', 'navRequests', 'user', S.canApprove],
         ['control', 'navControl', 'gauge', S.canManage],
@@ -2761,7 +2781,7 @@
       try { history.replaceState(null, '', '#/schedule'); } catch (e) {}
     }
     if (page === 'more') page = S.page || 'home';
-    if (['home', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
+    if (['home', 'desk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
       'reports', 'shelf', 'mail', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
     if (page === 'requests' && !S.canApprove) page = 'work';
     if ((page === 'admin' || page === 'announce') && !S.canManage) page = 'work';
@@ -4073,6 +4093,8 @@
         // quote to each other and to whoever received the letter.
         doc.docNumber ? h('span', { class: 't-code', text: doc.docNumber }) : null,
         h('span', { class: 'dc-title', text: doc.title }),
+        behalfBadge(doc.onBehalfOf),
+        doc.precheckedBy ? h('span', { class: 'badge-precheck', text: t('docPrecheckDone') }) : null,
         doc.priority && doc.priority !== 'medium'
           ? h('span', { class: 'chip prio prio-' + doc.priority, text: prioLabel(doc.priority) }) : null,
         doc.myTurn ? h('span', { class: 'chip who', text: t('docYourTurn') }) : null,
@@ -4204,8 +4226,10 @@
    * the page has to be visible to point at.
    */
   function openDocUpload() {
+    var docPrincipals = assistingFor('documents');
     var draft = { title: '', note: '', recipient: '', priority: 'medium',
                   department: S.user.department || null, unit: S.user.unit || null,
+                  onBehalfOf: '',
                   // Who posts the finished letter, and how เลขานุการ reaches
                   // the recipient when it is them — see the เอกสาร section of
                   // api/documents.js.
@@ -4316,10 +4340,47 @@
           draft.unit = null;
           fillUnits();
         },
-      }, [h('option', { value: '', text: t('noDepartment') })].concat(
-        myDepartments().map(function (d) {
-          return h('option', { value: d.key, text: deptOptionLabel(d), selected: draft.department === d.key });
-        })));
+      });
+      function fillDepts() {
+        clear(deptSelect);
+        var list = myDepartments().slice();
+        if (draft.onBehalfOf) {
+          var hit = docPrincipals.filter(function (a) { return a.principal === draft.onBehalfOf; })[0];
+          var extra = (hit && hit.principalDepts) || [];
+          extra.forEach(function (dk) {
+            if (!list.some(function (d) { return d.key === dk; })) {
+              var found = (S.departments || []).filter(function (d) { return d.key === dk; })[0];
+              if (found) list.push(found);
+            }
+          });
+        }
+        deptSelect.appendChild(h('option', { value: '', text: t('noDepartment') }));
+        list.forEach(function (d) {
+          deptSelect.appendChild(h('option', { value: d.key, text: deptOptionLabel(d), selected: draft.department === d.key }));
+        });
+      }
+      fillDepts();
+
+      var behalfSelect = docPrincipals.length ? h('select', {
+        onchange: function (e) {
+          draft.onBehalfOf = e.target.value || '';
+          if (draft.onBehalfOf) {
+            var hit = docPrincipals.filter(function (a) { return a.principal === draft.onBehalfOf; })[0];
+            if (hit && hit.principalDept) {
+              draft.department = hit.principalDept;
+              draft.unit = null;
+            }
+          }
+          fillDepts();
+          fillUnits();
+        },
+      }, [h('option', { value: '', text: t('docOnBehalfOfSelf') })].concat(docPrincipals.map(function (a) {
+        return h('option', {
+          value: a.principal,
+          text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : ''),
+          selected: draft.onBehalfOf === a.principal,
+        });
+      }))) : null;
 
       /**
        * Who sends the finished letter, and where to.
@@ -4536,6 +4597,7 @@
 
       bodyBox.appendChild(h('div', { class: 'pane' }, [
         notice,
+        behalfSelect ? h('div', { class: 'field' }, [h('label', { text: t('docOnBehalfOf') }), behalfSelect]) : null,
         h('div', { class: 'field' }, [h('label', { for: 'doc-pdf', text: t('docPdf') }), fileInput, pdfZoneWrap]),
         h('div', { class: 'field' }, [h('label', { text: t('docTitle') }), title]),
         fullNameBox,
@@ -4555,7 +4617,7 @@
           h('label', { for: 'doc-source' }, [t('docSource'), h('small', { class: 'opt-tag', text: t('optional') })]),
           srcInput, srcNote, srcClear,
         ]),
-      ]));
+      ].filter(Boolean)));
       drawPdfZone();
       drawFullName();
       fillUnits();
@@ -4591,7 +4653,10 @@
     function loadChain() {
       api('/api/documents?do=propose', {
         method: 'POST',
-        body: { department: draft.department, unit: draft.unit, sendMode: draft.sendMode },
+        body: {
+          department: draft.department, unit: draft.unit,
+          sendMode: draft.sendMode, onBehalfOf: draft.onBehalfOf || null,
+        },
       }).then(function (data) {
         chain = data.steps.map(function (s) {
           return { role: s.role, roleLabel: s.roleLabel, username: s.username,
@@ -5139,6 +5204,7 @@
             title: draft.title, note: draft.note, recipient: draft.recipient,
             fullName: draft.fullName,
             priority: draft.priority, department: draft.department, unit: draft.unit,
+            onBehalfOf: draft.onBehalfOf || null,
             sendMode: draft.sendMode,
             recipientEmail: draft.sendMode === 'secretary' && !draft.internalUnit ? draft.recipientEmail : '',
             strictEmails: true,
@@ -5280,12 +5346,25 @@
         h('span', { class: 'vb-status st-' + (doc.stage === 'sent' || doc.stage === 'done' ? 'done'
           : doc.stage === 'rejected' ? 'feedback' : 'doing'),
           text: DOC_STAGE_TH[doc.stage] || doc.stage }),
+        behalfBadge(doc.onBehalfOf),
         doc.priority && doc.priority !== 'medium'
           ? h('span', { class: 'vb-prio prio-' + doc.priority, text: prioLabel(doc.priority) }) : null,
         h('span', { class: 'grow' }),
         h('span', { class: 'vb-due', text: t('docSubmittedOn') + ' ' +
           stampDate(doc.createdAt, { day: 'numeric', month: 'long', year: 'numeric' }) }),
       ]));
+
+      if (doc.precheckedBy) {
+        pane.appendChild(h('div', { class: 'precheck-banner' }, [
+          icon('check'),
+          h('div', {}, [
+            h('strong', { text: t('docPrecheckedBy').replace('%n', nameOf(doc.precheckedBy)) }),
+            (doc.precheckedAt || doc.precheckNote) ? h('small', {
+              text: [doc.precheckedAt ? fmtWhen(doc.precheckedAt) : '', doc.precheckNote || ''].filter(Boolean).join(' · '),
+            }) : null,
+          ].filter(Boolean)),
+        ]));
+      }
 
       if (doc.note) pane.appendChild(h('p', { class: 'view-desc', text: doc.note }));
 
@@ -5467,6 +5546,7 @@
         created: 'docEvCreated', sent_to_step: 'docEvSentToStep', email_sent: 'docEvEmailSent',
         viewed: 'docEvViewed', signed: 'docEvSigned', approved: 'docEvApproved',
         approved_no_sign: 'docEvApprovedNoSign', acted_for: 'docEvActedFor',
+        prechecked: 'docEvPrechecked',
         rejected: 'docEvRejected', resent: 'docEvResent', expired: 'docEvExpired',
         completed: 'docEvCompleted', mark_moved: 'docEvMarkMoved', replaced: 'docEvReplaced',
         revived: 'docEvRevived', sent: 'docEvSent',
@@ -5618,6 +5698,41 @@
             if (why === null) return;
             if (!why.trim()) { alert(t('docRejectWhy')); return; }
             act('reject', { comment: why.trim() });
+          },
+        }));
+      }
+
+      if (data.mayPrecheck) {
+        footer.appendChild(h('button', {
+          class: 'btn',
+          text: t('docPrecheck'),
+          onclick: function () {
+            var noteIn = h('textarea', { rows: '3', maxlength: '1000', value: doc.precheckNote || '', placeholder: t('docPrecheckNotePrompt') });
+            var err = h('div', { class: 'notice err', hidden: true });
+            var goBtn = h('button', {
+              class: 'btn primary', text: t('docPrecheck'),
+              onclick: function () {
+                goBtn.disabled = true;
+                API.documents.precheck({ id: doc.id, note: noteIn.value.trim() }).then(function () {
+                  pm.remove();
+                  alert(t('docPrecheckSuccess'));
+                  load();
+                  API.documents.list().then(function (fresh) {
+                    S.docs = fresh.documents || [];
+                    if (S.page === 'docs' || S.page === 'desk') renderPage();
+                  }).catch(function () {});
+                }).catch(function (x) {
+                  goBtn.disabled = false;
+                  err.hidden = false; err.textContent = errText(x.code);
+                });
+              },
+            });
+            var pm = formModal(t('docPrecheckModalTitle'), [
+              err,
+              h('p', { class: 'hint', text: t('docPrecheckHelp') }),
+              fieldOf(t('docPrecheckNotePrompt'), noteIn),
+            ], [goBtn]);
+            setTimeout(function () { noteIn.focus(); }, 30);
           },
         }));
       }
@@ -6035,6 +6150,7 @@
 
   function drawPage(main) {
     if (S.page === 'home') return pageHome(main);
+    if (S.page === 'desk') return pageDesk(main);
     if (S.page === 'schedule') return pageSchedule(main);
     if (S.page === 'space') return pageSpace(main);
     if (S.page === 'work') return pageTasks(main);
@@ -7124,6 +7240,7 @@
          * a list mixing all three read as though it were all one kind.
          */
         roleBadge(task),
+        behalfBadge(task.onBehalfOf),
         // The code first, small and grey: something to quote, not to read.
         task.code ? h('span', { class: 't-code', text: task.code }) : null,
         task.title,
@@ -7584,6 +7701,7 @@
 
   function openTask(task) {
     var isNew = !task;
+    var taskPrincipals = assistingFor('tasks');
     var draft = {
       title: task ? task.title : '',
       description: task ? task.description : '',
@@ -7593,6 +7711,7 @@
       priority: task ? (task.priority || 'medium') : 'medium',
       department: task ? (task.department || null) : (S.user.department || null),
       unit: task ? (task.unit || null) : null,
+      onBehalfOf: task ? (task.onBehalfOf || '') : '',
       // The names only: the people the department tags or the pieces put on it
       // come back on their own when it is saved — see writeTags on the server.
       assignees: task ? (task.named || task.assignees).slice() : [S.user.username],
@@ -7807,7 +7926,6 @@
      */
     var choices = myDepartments();
     var deptSelect = h('select', {
-      disabled: !mayEdit || (!S.seesEverything && choices.length < 2),
       onchange: function (e) {
         draft.department = e.target.value || null;
         // The sections belong to the department, so changing one empties the
@@ -7816,11 +7934,47 @@
         draft.unit = null;
         drawUnits();
       },
-    }, [h('option', { value: '', text: t('noDepartment') })].concat(
-      choices.map(function (d) {
-        return h('option', { value: d.key, text: deptOptionLabel(d), selected: draft.department === d.key });
-      })
-    ));
+    });
+    function fillTaskDepts() {
+      choices = myDepartments().slice();
+      if (draft.onBehalfOf) {
+        var hit = taskPrincipals.filter(function (a) { return a.principal === draft.onBehalfOf; })[0];
+        ((hit && hit.principalDepts) || []).forEach(function (dk) {
+          if (!choices.some(function (d) { return d.key === dk; })) {
+            var found = (S.departments || []).filter(function (d) { return d.key === dk; })[0];
+            if (found) choices.push(found);
+          }
+        });
+      }
+      clear(deptSelect);
+      deptSelect.appendChild(h('option', { value: '', text: t('noDepartment') }));
+      choices.forEach(function (d) {
+        deptSelect.appendChild(h('option', { value: d.key, text: deptOptionLabel(d), selected: draft.department === d.key }));
+      });
+      deptSelect.disabled = !mayEdit || (!S.seesEverything && choices.length < 2);
+    }
+    fillTaskDepts();
+
+    var behalfSelect = (isNew && taskPrincipals.length) ? h('select', {
+      onchange: function (e) {
+        draft.onBehalfOf = e.target.value || '';
+        if (draft.onBehalfOf) {
+          var hit = taskPrincipals.filter(function (a) { return a.principal === draft.onBehalfOf; })[0];
+          if (hit && hit.principalDept) {
+            draft.department = hit.principalDept;
+            draft.unit = null;
+          }
+        }
+        fillTaskDepts();
+        drawUnits();
+      },
+    }, [h('option', { value: '', text: t('onBehalfSelf') })].concat(taskPrincipals.map(function (a) {
+      return h('option', {
+        value: a.principal,
+        text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : ''),
+        selected: draft.onBehalfOf === a.principal,
+      });
+    }))) : null;
 
     /**
      * The section within that teamspace.
@@ -8016,6 +8170,9 @@
       }
       rows.push(vRow(t('createdBy'), h('span', { class: 'selected' },
         [h('span', { class: 'chip who' }, [avatarNode(task.createdBy, 'sm'), nameOf(task.createdBy)])])));
+      if (task.onBehalfOf) {
+        rows.push(vRow(t('onBehalfOf'), h('span', { class: 'selected' }, [behalfBadge(task.onBehalfOf)])));
+      }
       /**
        * My own labels on this task.
        *
@@ -8090,6 +8247,7 @@
 
     // Kept out of the markup above so the three panes read as three things.
     function buildDetailPane() { return h('div', { class: 'pane' }, [
+        behalfSelect ? h('div', { class: 'field' }, [h('label', { text: t('onBehalfOf') }), behalfSelect]) : null,
         h('div', { class: 'field' }, [h('label', { text: t('taskTitle') }), titleInput]),
         h('div', { class: 'field' }, [h('label', { text: t('description') }), descInput]),
         h('div', { class: 'two three' }, [
@@ -8119,7 +8277,7 @@
           [t('createdBy') + ': ' + nameOf(task.createdBy)]) : null,
         (task && !mayEdit) ? h('div', { class: 'notice' , style: 'margin-top:8px' },
           [maySetStatus ? t('statusOnlyNote') : t('viewOnlyNote')]) : null,
-      ]); }
+      ].filter(Boolean)); }
 
     /**
      * The buttons follow the mode, because the two modes are asking different
@@ -8137,6 +8295,20 @@
             class: 'btn primary', text: t('editTask'),
             onclick: function () { mode = 'edit'; pane = 'detail'; paintPanes(); },
           }));
+        }
+        var mayNudge = task && task.status !== 'done' && (
+          S.user.access === 'admin' || S.user.access === 'coadmin' || Boolean(S.user.isHead) ||
+          task.createdBy === S.user.username || task.onBehalfOf === S.user.username ||
+          taskPrincipals.some(function (a) {
+            return a.principal === task.onBehalfOf || a.principal === task.createdBy ||
+              (task.assignees || []).indexOf(a.principal) !== -1;
+          }) || taskPrincipals.length > 0
+        );
+        if (mayNudge) {
+          footer.appendChild(h('button', {
+            class: 'btn nudge-btn',
+            onclick: function () { openNudgeModal(task, task.onBehalfOf || (taskPrincipals[0] && taskPrincipals[0].principal) || ''); },
+          }, [icon('bell'), h('span', { text: t('nudgeBtn') })]));
         }
         if (task.dueDate) {
           footer.appendChild(h('a', {
@@ -8374,6 +8546,7 @@
         departments: draft.departments,
         notify: draft.notify,
       };
+      if (isNew && draft.onBehalfOf) body.onBehalfOf = draft.onBehalfOf;
       if (!body.title) { titleInput.focus(); return; }
 
       /**
@@ -10139,6 +10312,8 @@
         h('div', { class: 'field' }, [h('label', { text: t('sigTitle') }), signatureBox()]),
         h('div', { class: 'field' }, [h('label', { text: t('freeTitle') }), availabilityBox()]),
     ]);
+
+    pfGroup(pfRight, 'user', t('myAssistantsTitle'), [myAssistantsBox()]);
 
     pfGroup(pfRight, 'event', t('pfLinkTitle'), [
         h('div', { class: 'field' }, [h('label', { text: t('calendarFeed') }), calendarBox()]),
@@ -11931,6 +12106,7 @@
 
     if (S.canManage) orgSection(main, say);
     if (S.canManage) groupSection(main, say);
+    if (S.canManage) assistantsSection(main, say);
 
     /**
      * The access level — Admin, Co-Admin or Editor.
@@ -12421,8 +12597,10 @@
       joinUrl: meeting ? meeting.joinUrl : '',
       agendaUrl: meeting ? meeting.agendaUrl : '',
       minutesUrl: meeting ? meeting.minutesUrl : '',
+      onBehalfOf: meeting ? (meeting.onBehalfOf || '') : (preset.onBehalfOf || ''),
       assignees: meeting ? meeting.people.map(function (p) { return p.username; })
-        : [S.user.username].concat((preset.people || []).filter(function (u) { return u !== S.user.username; })),
+        : [S.user.username].concat(preset.onBehalfOf && preset.onBehalfOf !== S.user.username ? [preset.onBehalfOf] : [])
+            .concat((preset.people || []).filter(function (u) { return u !== S.user.username && u !== preset.onBehalfOf; })),
       departments: [],
       // People with no account here, invited by email through Google.
       guests: meeting ? meeting.guests.map(function (g) { return g.email; }).join(', ') : '',
@@ -12457,7 +12635,7 @@
     };
 
     var peopleBox = h('div', { class: 'picker' + (mayEdit ? '' : ' readonly') });
-    if (mayEdit) buildPeoplePicker(peopleBox, draft);
+    var paintMtgPeople = mayEdit ? buildPeoplePicker(peopleBox, draft) : null;
 
     /**
      * Guests from outside the committee.
@@ -12548,7 +12726,25 @@
       spaceOpts.map(function (sp) { return h('option', { value: sp.id, text: sp.name, selected: sp.id === draft.spaceId }); })));
     spaceSel.addEventListener('change', function () { draft.spaceId = spaceSel.value; });
 
+    var mtgPrincipals = assistingFor('meetings');
+    var mtgBehalfSel = (isNew && mtgPrincipals.length) ? h('select', {
+      onchange: function () {
+        draft.onBehalfOf = mtgBehalfSel.value || '';
+        if (draft.onBehalfOf && draft.assignees.indexOf(draft.onBehalfOf) === -1) {
+          draft.assignees.push(draft.onBehalfOf);
+          if (paintMtgPeople) paintMtgPeople();
+        }
+      },
+    }, [h('option', { value: '', text: t('onBehalfSelf') })].concat(mtgPrincipals.map(function (a) {
+      return h('option', {
+        value: a.principal,
+        text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : ''),
+        selected: draft.onBehalfOf === a.principal,
+      });
+    }))) : null;
+
     var detailPane = h('div', { class: 'pane' }, [
+      mtgBehalfSel ? field(t('onBehalfOf'), mtgBehalfSel) : null,
       field(t('mtgTitle'), input('title')),
       field(t('mtgDate'), input('meetsOn', 'date')),
       h('div', { class: 'two' }, [field(t('mtgStart'), input('meetsAt', 'time')), field(t('mtgEnd'), input('endsAt', 'time'))]),
@@ -12595,6 +12791,12 @@
             : h('span', { class: 'sum-value', text: value }),
         ]));
       };
+      if (meeting.onBehalfOf) {
+        summaryPane.appendChild(h('div', { class: 'sum-row' }, [
+          h('span', { class: 'sum-label', text: t('onBehalfOf') }),
+          behalfBadge(meeting.onBehalfOf),
+        ]));
+      }
       line(t('mtgDate'), meeting.meetsOn + (meeting.meetsAt ? ' · ' + meeting.meetsAt + (meeting.endsAt ? '–' + meeting.endsAt : '') : ''));
       if (meeting.repeatRule) line(t('repeat'), t({ daily: 'repeatDaily', weekdays: 'repeatWeekdays', weekly: 'repeatWeekly', biweekly: 'repeatBiweekly', monthly: 'repeatMonthly' }[meeting.repeatRule] || 'repeat'));
       if (meeting.spaceId && spaceBy(meeting.spaceId)) line(t('space'), spaceBy(meeting.spaceId).name);
@@ -12901,20 +13103,70 @@
         whoPane.appendChild(rsvp);
       }
 
-      // Everybody, colour-coded, so a glance answers "who is actually coming".
-      /**
-       * `.selected` is only styled inside a .picker, and this list is not in
-       * one — so the chips fell back to baseline alignment and a chip holding
-       * a photograph sat higher than one holding initials. Its own class, with
-       * its own row layout.
-       */
       var replyOf = {};
       meeting.people.forEach(function (p) { replyOf[p.username] = p.reply; });
-      whoPane.appendChild(h('div', { class: 'mtg-people' }, [
-        peopleList(meeting.people.map(function (p) { return p.username; }),
-          function (u) { return replyClass(replyOf[u]); }),
-      ]));
+
+      var mtgPeopleWrap = h('div');
+      function drawMtgPeopleList() {
+        clear(mtgPeopleWrap);
+        mtgPeopleWrap.appendChild(h('div', { class: 'mtg-people' }, [
+          peopleList(meeting.people.map(function (p) { return p.username; }),
+            function (u) { return replyClass(replyOf[u]); }),
+        ]));
+        var delegNotes = meeting.people
+          .filter(function (p) { return p.repliedBy && p.repliedBy !== p.username; })
+          .map(function (p) { return nameOf(p.username) + ' · ' + t('repliedByLabel').replace('%s', nameOf(p.repliedBy)); });
+        if (delegNotes.length) {
+          mtgPeopleWrap.appendChild(h('p', { class: 'hint', text: delegNotes.join(' · ') }));
+        }
+      }
+
+      var delegPrincipals = mtgPrincipals.filter(function (a) {
+        return a.principal !== S.user.username && meeting.people.some(function (p) { return p.username === a.principal; });
+      });
+      var delegClosed = meeting.status !== 'planned' || !rsvpStillOpen(meeting);
+      delegPrincipals.forEach(function (a) {
+        var targetP = meeting.people.filter(function (p) { return p.username === a.principal; })[0];
+        if (!targetP) return;
+        var dRow = h('div', { class: 'rsvp' });
+        function paintDelegRsvp() {
+          clear(dRow);
+          dRow.appendChild(h('span', { class: 'hint', text: t('rsvpForPrincipal').replace('%s', nameOf(a.principal)) }));
+          if (delegClosed) {
+            var lbl = targetP.reply === 'accepted' ? t('rsvpYouGoing')
+              : targetP.reply === 'declined' ? t('rsvpYouNotGoing') : t('mtgRsvpClosed');
+            dRow.appendChild(h('span', { class: 'chip ' + replyClass(targetP.reply), text: lbl }));
+            return;
+          }
+          [['accepted', 'rsvpGoing'], ['declined', 'rsvpNotGoing']].forEach(function (pair) {
+            dRow.appendChild(h('button', {
+              type: 'button',
+              class: 'btn sm rsvp-' + pair[0] + (targetP.reply === pair[0] ? ' on' : ''),
+              text: t(pair[1]),
+              onclick: function () {
+                API.meetings.reply({
+                  kind: 'meeting', id: meeting.id, reply: pair[0], onBehalfOf: a.principal,
+                }).then(function () {
+                  targetP.reply = pair[0];
+                  targetP.repliedBy = S.user.username;
+                  replyOf[a.principal] = pair[0];
+                  paintDelegRsvp();
+                  drawMtgPeopleList();
+                  reloadMeetingsQuietly();
+                }).catch(function (err) { fail(errText(err.code)); });
+              },
+            }));
+          });
+        }
+        paintDelegRsvp();
+        whoPane.appendChild(dRow);
+      });
+
+      drawMtgPeopleList();
+      whoPane.appendChild(mtgPeopleWrap);
       bodyBox.appendChild(whoPane);
+      var chairBox = buildChairNotesPanel(meeting, mtgPrincipals, { closeModal: function () { veil.remove(); } });
+      if (chairBox) bodyBox.appendChild(chairBox);
 
       var agendaPane = h('div', { class: 'pane' });
       agendaPane.appendChild(h('h3', { text: t('mtgAgenda') }));
@@ -13398,6 +13650,7 @@
           };
           if (isNew) {
             body.template = 'blank'; body.agenda = draft.agenda;
+            if (draft.onBehalfOf) body.onBehalfOf = draft.onBehalfOf;
             if (draft.repeat.freq !== 'none') {
               if (!draft.repeat.count && !draft.repeat.until) { fail(t('repeatNeedsEnd')); return; }
               body.repeat = { freq: draft.repeat.freq, count: draft.repeat.count || undefined, until: draft.repeat.until || undefined };
@@ -14035,7 +14288,7 @@
       ]),
       h('div', { class: 'body' }, [
         h('p', { class: 'notice-body', text: n.body || '' }),
-        h('p', { class: 'hint', text: t('notifKind' + (n.kind === 'announce' ? 'Announce' : 'Task')) + ' \u00B7 ' + fmtWhen(n.createdAt) }),
+        h('p', { class: 'hint', text: t('notifKind' + (n.kind === 'announce' ? 'Announce' : (n.kind === 'desk' || n.kind === 'booking' ? 'Desk' : 'Task'))) + ' \u00B7 ' + fmtWhen(n.createdAt) }),
       ]),
       h('footer', {}, [
         (urgent && !n.acked) ? h('button', {
@@ -14052,6 +14305,10 @@
         task ? h('button', {
           class: 'btn', text: t('openTask'),
           onclick: function () { close(); openTask(task); },
+        }) : null,
+        (n.kind === 'desk' || n.kind === 'booking') ? h('button', {
+          class: 'btn', text: t('openDesk'),
+          onclick: function () { close(); location.hash = '#/desk'; },
         }) : null,
         h('span', { class: 'grow' }),
         (urgent && !n.acked) ? null : h('button', { class: 'btn', text: t('close'), onclick: close }),
@@ -14124,7 +14381,7 @@
    * server applies these — see lib/notifyprefs.js — so this is only the switch.
    */
   var NOTIFY_LEVELS = [['all', 'notifyAll', 'bell'], ['quiet', 'notifyQuiet', 'bellQuiet'], ['off', 'notifyOff', 'bellOff']];
-  var NOTIFY_CATEGORIES = ['task_named', 'task_dept', 'task_reminder', 'task_work', 'task_watch', 'event', 'document', 'announce'];
+  var NOTIFY_CATEGORIES = ['task_named', 'task_dept', 'task_reminder', 'task_work', 'task_watch', 'event', 'document', 'desk', 'announce'];
 
   function loadNotify() {
     return api('/api/users?do=notify').then(function (d) { S.notify = d; return d; })
@@ -14741,6 +14998,7 @@
         isPhone() ? null : roleBadge(task),
         task.code ? h('span', { class: 't-code', text: task.code }) : null,
         h('span', { class: 't-name', text: task.title }),
+        behalfBadge(task.onBehalfOf),
         extra.length ? h('span', { class: 'lr-extra' }, extra) : null,
         task.myPart ? h('div', {
           class: 'my-part' + (task.myPart.done ? ' done' : ''),
@@ -15464,9 +15722,10 @@
   }
 
   function loadSchedule(from, to) {
-    var key = from + '|' + to;
+    var target = S.schedFor || '';
+    var key = from + '|' + to + '|' + target;
     S.schedKey = key;
-    return api('/api/calendar?do=schedule&from=' + from + '&to=' + to).then(function (d) {
+    return API.calendar.schedule(from, to, target ? { for: target } : {}).then(function (d) {
       if (S.schedKey !== key) return null;
       S.sched = d;
       S.schedLoaded = key;
@@ -15480,7 +15739,7 @@
    * appointments and bookings, my office hours, and my Google events.
    */
   function schedItems(from, to) {
-    var me = S.user.username;
+    var me = S.schedFor || S.user.username;
     var out = [];
     var data = S.sched || {};
     (S.meetings || []).forEach(function (m) {
@@ -15511,13 +15770,15 @@
     });
     (data.officeDays || []).forEach(function (o) {
       out.push({ kind: 'office', on: o.on, at: o.at, to: o.to, title: t('officeHours'), sub: o.place, background: true,
-        open: function () { openOfficeHours(); } });
+        open: function () { openOfficeHours(S.schedFor); } });
     });
     (data.google || []).forEach(function (g) {
       var a = g.on; var b = g.toOn || g.on;
+      var masked = Boolean(S.schedFor && !hasAssistantScope(S.schedFor, 'seeGoogleTitles'));
       for (var on = a < from ? from : a; on <= b && on <= to; on = addDays(on, 1)) {
         out.push({ kind: 'google', on: on, at: g.at ? (on === a ? g.at : '00:00') : null, to: g.at ? (on === b ? g.to : '23:59') : null,
-          title: g.title, sub: g.place, link: g.link, open: g.link ? (function (link) { return function () { window.open(link, '_blank', 'noopener'); }; }(g.link)) : null });
+          title: masked ? t('googleTitleMasked') : g.title, sub: masked ? '' : g.place, link: masked ? '' : g.link,
+          open: (!masked && g.link) ? (function (link) { return function () { window.open(link, '_blank', 'noopener'); }; }(g.link)) : null });
       }
     });
     return out;
@@ -15547,9 +15808,35 @@
   function pageSchedule(main) {
     main.classList.add('wide');
     calSwitch(main);
+    var schedPrincipals = assistingFor('schedule');
+    if (S.schedFor && !hasAssistantScope(S.schedFor, 'schedule')) S.schedFor = '';
     var phone = isPhone();
     var r = schedRange();
-    var key = r.from + '|' + r.to;
+    var key = r.from + '|' + r.to + '|' + (S.schedFor || '');
+
+    if (schedPrincipals.length) {
+      main.appendChild(h('div', { class: 'desk-switcher' }, [
+        h('button', {
+          type: 'button',
+          class: 'desk-switcher-btn' + (!S.schedFor ? ' on' : ''),
+          text: t('deskPrincipalSelf'),
+          onclick: function () { S.schedFor = ''; S.schedLoaded = null; renderPage(); },
+        }),
+      ].concat(schedPrincipals.map(function (a) {
+        return h('button', {
+          type: 'button',
+          class: 'desk-switcher-btn' + (S.schedFor === a.principal ? ' on' : ''),
+          text: a.principalName || nameOf(a.principal),
+          onclick: function () { S.schedFor = a.principal; S.schedLoaded = null; renderPage(); },
+        });
+      }))));
+    }
+    if (S.schedFor) {
+      main.appendChild(renderActAsBar(S.schedFor, function () { S.schedFor = ''; S.schedLoaded = null; renderPage(); }));
+      if (!hasAssistantScope(S.schedFor, 'seeGoogleTitles')) {
+        main.appendChild(h('p', { class: 'hint', text: t('googleTitleMaskedHint') }));
+      }
+    }
 
     if (S.googleNotice) {
       var gn = S.googleNotice;
@@ -15576,10 +15863,10 @@
       })),
       h('span', { class: 'grow' }),
       h('div', { class: 'sched-actions' }, [
-        h('button', { class: 'btn', onclick: function () { openFindTime(); } }, [icon('search'), h('span', { text: t('findTime') })]),
+        h('button', { class: 'btn', onclick: function () { openFindTime({ forPrincipal: S.schedFor }); } }, [icon('search'), h('span', { text: t('findTime') })]),
         h('button', { class: 'btn', onclick: function () { openBooking(null); } }, [icon('calplus'), h('span', { text: t('bookSlot') })]),
-        h('button', { class: 'btn', onclick: function () { openOfficeHours(); } }, [icon('door'), h('span', { text: t('officeHours') })]),
-        h('button', { class: 'btn primary', onclick: function () { openAppointment(null, { on: r.view === 'day' ? r.from : todayIso() }); } }, [icon('plus'), h('span', { text: t('apptNew') })]),
+        h('button', { class: 'btn', onclick: function () { openOfficeHours(S.schedFor); } }, [icon('door'), h('span', { text: t('officeHours') })]),
+        h('button', { class: 'btn primary', onclick: function () { openAppointment(null, { on: r.view === 'day' ? r.from : todayIso(), forPrincipal: S.schedFor }); } }, [icon('plus'), h('span', { text: t('apptNew') })]),
       ]),
     ]));
 
@@ -15758,6 +16045,8 @@
    */
   function publicOfficeBox() {
     var box = h('div', { class: 'pub-oh' });
+    var targetFor = S.schedFor || '';
+    var qParams = targetFor ? { for: targetFor } : {};
 
     function draw(state) {
       clear(box);
@@ -15769,7 +16058,7 @@
             var want = e.currentTarget.checked;
             if (want && !confirm(t('officePublicSure'))) { e.currentTarget.checked = false; return; }
             e.currentTarget.disabled = true;
-            api('/api/calendar?do=office-public', { method: 'POST', body: { public: want } })
+            API.calendar.officePublic({ public: want }, qParams)
               .then(draw)
               .catch(function (err) { alert(errText(err.code)); draw(state); });
           },
@@ -15802,7 +16091,7 @@
         h('button', { class: 'btn sm danger', text: t('officePublicNew'), onclick: function (e) {
           if (!confirm(t('officePublicNewSure'))) return;
           e.currentTarget.disabled = true;
-          api('/api/calendar?do=office-public', { method: 'POST', body: { public: true, reissue: true } })
+          API.calendar.officePublic({ public: true, reissue: true }, qParams)
             .then(draw).catch(function (err) { e.currentTarget.disabled = false; alert(errText(err.code)); });
         } }),
       ]));
@@ -15887,51 +16176,54 @@
     else if (!g.configured) gCard.appendChild(h('p', { class: 'muted-line', text: t('googleNotSetUp') }));
     else if (!g.linked) {
       gCard.appendChild(h('p', { class: 'muted-line', text: t('googleWhy') }));
-      gCard.appendChild(h('a', { class: 'btn primary', href: '/api/auth?do=google-start', text: t('googleConnect') }));
+      if (!S.schedFor) gCard.appendChild(h('a', { class: 'btn primary', href: '/api/auth?do=google-start', text: t('googleConnect') }));
     } else {
       gCard.appendChild(h('div', { class: 'g-who' }, [h('span', { class: 'g-ok' + (g.broken ? ' bad' : ''), text: g.broken ? '!' : '✓' }),
         h('span', {}, [h('b', { text: g.email || t('googleLinked') }), h('small', { text: g.broken ? t('googleBroken') : t('googleTwoWay') })])]));
-      if (g.broken) gCard.appendChild(h('a', { class: 'btn primary sm', href: '/api/auth?do=google-start', text: t('googleReconnect') }));
-      var pushBox = h('input', { type: 'checkbox', checked: g.pushEvents });
-      pushBox.addEventListener('change', function () {
-        api('/api/calendar?do=google', { method: 'PATCH', body: { pushEvents: pushBox.checked } })
-          .then(function (d) { S.sched.googleStatus = d; if (d.pushEvents) syncGoogleNow(); }).catch(function () {});
-      });
-      gCard.appendChild(h('label', { class: 'inline-check g-push' }, [pushBox, t('googlePushEvents')]));
-      if (g.hasTasksScope) {
-        var tasksBox = h('input', { type: 'checkbox', checked: g.pushTasks });
-        tasksBox.addEventListener('change', function () {
-          api('/api/calendar?do=google', { method: 'PATCH', body: { pushTasks: tasksBox.checked } })
-            .then(function (d) {
-              S.sched.googleStatus = d;
-              if (d.pushTasks) api('/api/calendar?do=google-tasks-sync', { method: 'POST' }).catch(function () {});
-            }).catch(function () {});
+      if (!S.schedFor) {
+        if (g.broken) gCard.appendChild(h('a', { class: 'btn primary sm', href: '/api/auth?do=google-start', text: t('googleReconnect') }));
+        var pushBox = h('input', { type: 'checkbox', checked: g.pushEvents });
+        pushBox.addEventListener('change', function () {
+          api('/api/calendar?do=google', { method: 'PATCH', body: { pushEvents: pushBox.checked } })
+            .then(function (d) { S.sched.googleStatus = d; if (d.pushEvents) syncGoogleNow(); }).catch(function () {});
         });
-        gCard.appendChild(h('label', { class: 'inline-check g-push' }, [tasksBox, t('googlePushTasks')]));
-      } else {
-        gCard.appendChild(h('p', { class: 'hint', text: t('googleTasksNeedScope') }));
-        gCard.appendChild(h('a', { class: 'btn sm', href: '/api/auth?do=google-start', text: t('googleTasksGrant') }));
+        gCard.appendChild(h('label', { class: 'inline-check g-push' }, [pushBox, t('googlePushEvents')]));
+        if (g.hasTasksScope) {
+          var tasksBox = h('input', { type: 'checkbox', checked: g.pushTasks });
+          tasksBox.addEventListener('change', function () {
+            api('/api/calendar?do=google', { method: 'PATCH', body: { pushTasks: tasksBox.checked } })
+              .then(function (d) {
+                S.sched.googleStatus = d;
+                if (d.pushTasks) api('/api/calendar?do=google-tasks-sync', { method: 'POST' }).catch(function () {});
+              }).catch(function () {});
+          });
+          gCard.appendChild(h('label', { class: 'inline-check g-push' }, [tasksBox, t('googlePushTasks')]));
+        } else {
+          gCard.appendChild(h('p', { class: 'hint', text: t('googleTasksNeedScope') }));
+          gCard.appendChild(h('a', { class: 'btn sm', href: '/api/auth?do=google-start', text: t('googleTasksGrant') }));
+        }
+        gCard.appendChild(h('div', { class: 'g-actions' }, [
+          h('button', { class: 'btn sm', text: t('googleSyncNow'), onclick: function (e) { syncGoogleNow(e.currentTarget); } }),
+          h('button', { class: 'btn sm ghost', text: t('googleDisconnect'), onclick: function () {
+            if (!confirm(t('googleDisconnectSure'))) return;
+            api('/api/calendar?do=google', { method: 'DELETE' }).then(function () { S.schedLoaded = null; renderPage(); });
+          } }),
+        ]));
       }
-      gCard.appendChild(h('div', { class: 'g-actions' }, [
-        h('button', { class: 'btn sm', text: t('googleSyncNow'), onclick: function (e) { syncGoogleNow(e.currentTarget); } }),
-        h('button', { class: 'btn sm ghost', text: t('googleDisconnect'), onclick: function () {
-          if (!confirm(t('googleDisconnectSure'))) return;
-          api('/api/calendar?do=google', { method: 'DELETE' }).then(function () { S.schedLoaded = null; renderPage(); });
-        } }),
-      ]));
     }
     side.appendChild(gCard);
 
     // My office hours.
     var oh = (S.sched && S.sched.officeHours) || [];
+    var whoOh = S.schedFor || S.user.username;
     side.appendChild(h('section', { class: 'card ohcard' }, [
       h('div', { class: 'card-head' }, [icon('door'), h('h3', { text: t('officeHours') }), h('span', { class: 'grow' }),
-        h('button', { class: 'btn sm', text: oh.length ? t('edit') : t('officeSet'), onclick: function () { openOfficeHours(); } })]),
+        h('button', { class: 'btn sm', text: oh.length ? t('edit') : t('officeSet'), onclick: function () { openOfficeHours(S.schedFor); } })]),
       oh.length ? h('ul', { class: 'oh-list' }, oh.map(function (w) {
         return h('li', {}, [h('b', { text: t('wdl_' + w.day) }), h('span', { text: w.from + '–' + w.to }), h('small', { text: w.slot + ' ' + t('minUnit') + (w.place ? ' · ' + w.place : '') })]);
       })) : h('p', { class: 'muted-line', text: t('officeNone') }),
       oh.length ? h('button', { class: 'btn sm ghost copy-book', text: t('officeCopyLink'), onclick: function (e) {
-        var link = location.origin + '/#/schedule?book=' + encodeURIComponent(S.user.username);
+        var link = location.origin + '/#/schedule?book=' + encodeURIComponent(whoOh);
         var btn = e.currentTarget;
         (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(function () {
           btn.textContent = t('codeCopied'); setTimeout(function () { btn.textContent = t('officeCopyLink'); }, 1400);
@@ -15980,10 +16272,59 @@
   function fieldOf(label, node, hint) {
     return h('div', { class: 'field' }, [h('label', { text: label }), node, hint ? h('small', { class: 'field-hint', text: hint }) : null]);
   }
-  function refreshSchedule() { S.schedLoaded = null; if (S.page === 'schedule' || S.page === 'home') renderPage(); }
+  function refreshSchedule() { S.schedLoaded = null; if (S.page === 'schedule' || S.page === 'home' || S.page === 'desk') renderPage(); }
 
   function openAppointment(appt, preset) {
     if (appt) {
+      function showEditAppt() {
+        var eKind = appt.kind || 'personal';
+        var eKindSeg = h('div', { class: 'seg' }, [['personal', 'kind_personal'], ['focus', 'kind_focus']].map(function (k) {
+          return h('button', { type: 'button', class: eKind === k[0] ? 'on' : '', text: t(k[1]), onclick: function (ev) {
+            eKind = k[0]; eKindSeg.querySelectorAll('button').forEach(function (b) { b.classList.toggle('on', b === ev.currentTarget); });
+          } });
+        }));
+        var eTitle = h('input', { type: 'text', maxlength: '200', value: appt.title || '' });
+        var eOn = h('input', { type: 'date', value: appt.on || todayIso() });
+        var eAt = h('input', { type: 'time', value: appt.at || '10:00' });
+        var eTo = h('input', { type: 'time', value: appt.to || '11:00' });
+        var ePlace = h('input', { type: 'text', maxlength: '200', value: appt.place || '' });
+        var eNote = h('textarea', { rows: '2', maxlength: '2000' });
+        eNote.value = appt.note || '';
+        var eErr = h('div', { class: 'notice err', hidden: true });
+        eAt.addEventListener('change', function () {
+          var a = minutesOfClock(eAt.value); var b = minutesOfClock(eTo.value);
+          if (a !== null && (b === null || b <= a)) eTo.value = clockOfMinutes(a + 60);
+        });
+        var editV = formModal(t('apptEdit'), [
+          eErr,
+          appt.kind !== 'booking' ? fieldOf(t('kind'), eKindSeg) : null,
+          fieldOf(t('apptTitle'), eTitle),
+          fieldOf(t('when'), eOn),
+          h('div', { class: 'two' }, [fieldOf(t('from'), eAt), fieldOf(t('to'), eTo)]),
+          fieldOf(t('mtgPlace'), ePlace),
+          fieldOf(t('note'), eNote),
+        ].filter(Boolean), [h('button', {
+          class: 'btn primary', text: t('save'),
+          onclick: function () {
+            API.calendar.editAppt({
+              id: appt.id, kind: appt.kind === 'booking' ? 'booking' : eKind,
+              title: eTitle.value, on: eOn.value, at: eAt.value, to: eTo.value,
+              place: ePlace.value, note: eNote.value,
+            }).then(function () { editV.remove(); refreshSchedule(); })
+              .catch(function (x) { eErr.hidden = false; eErr.textContent = errText(x.code); });
+          },
+        })]);
+        setTimeout(function () { eTitle.focus(); }, 30);
+      }
+
+      var apptBtns = appt.mine ? [
+        h('button', { class: 'btn', text: t('apptEdit'), onclick: function () { veil.remove(); showEditAppt(); } }),
+        h('button', { class: 'btn danger', text: appt.bookingId ? t('bookingCancel') : t('apptDelete'), onclick: function () {
+          if (!confirm(appt.bookingId ? t('bookingCancelSure') : t('apptDeleteSure'))) return;
+          API.calendar.deleteAppt(appt.id)
+            .then(function () { veil.remove(); refreshSchedule(); }).catch(function (err) { alert(errText(err.code)); });
+        } }),
+      ] : [];
       var veil = formModal(appt.title, [
         h('div', { class: 'view-rows' }, [
           vRow(t('kind'), h('span', { class: 'kind-pill', style: '--c:' + KIND_COLOUR[appt.kind], text: t('kind_' + appt.kind) })),
@@ -15992,14 +16333,21 @@
           appt.place ? vRow(t('mtgPlace'), document.createTextNode(appt.place)) : null,
           appt.note ? vRow(t('note'), h('span', { style: 'white-space:pre-wrap', text: appt.note })) : null,
         ].filter(Boolean)),
-      ], appt.mine ? [h('button', { class: 'btn danger', text: appt.bookingId ? t('bookingCancel') : t('apptDelete'), onclick: function () {
-        if (!confirm(appt.bookingId ? t('bookingCancelSure') : t('apptDeleteSure'))) return;
-        api('/api/calendar?do=appt&id=' + encodeURIComponent(appt.id), { method: 'DELETE' })
-          .then(function () { veil.remove(); refreshSchedule(); }).catch(function (err) { alert(errText(err.code)); });
-      } })] : []);
+      ], apptBtns);
       return;
     }
     preset = preset || {};
+    var schedPrincipals = assistingFor('schedule');
+    var defaultFor = preset.forPrincipal !== undefined ? preset.forPrincipal : (S.schedFor || '');
+    var forSel = schedPrincipals.length ? h('select', {}, [
+      h('option', { value: '', text: t('onBehalfSelf'), selected: !defaultFor }),
+    ].concat(schedPrincipals.map(function (a) {
+      return h('option', {
+        value: a.principal,
+        text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : ''),
+        selected: defaultFor === a.principal,
+      });
+    }))) : null;
     var kind = preset.kind || 'personal';
     var kindSeg = h('div', { class: 'seg' }, [['personal', 'kind_personal'], ['focus', 'kind_focus']].map(function (k) {
       return h('button', { type: 'button', class: kind === k[0] ? 'on' : '', text: t(k[1]), onclick: function (e) {
@@ -16017,13 +16365,23 @@
       var a = minutesOfClock(at.value); var b = minutesOfClock(to.value);
       if (a !== null && (b === null || b <= a)) to.value = clockOfMinutes(a + 60);
     });
-    var v = formModal(t('apptNew'), [err, fieldOf(t('kind'), kindSeg), fieldOf(t('apptTitle'), title),
-      fieldOf(t('when'), on), h('div', { class: 'two' }, [fieldOf(t('from'), at), fieldOf(t('to'), to)]),
-      fieldOf(t('mtgPlace'), place), fieldOf(t('note'), note),
-      h('p', { class: 'hint', text: t('apptPrivate') })],
+    var v = formModal(t('apptNew'), [
+      err,
+      forSel ? fieldOf(t('apptNewFor'), forSel) : null,
+      fieldOf(t('kind'), kindSeg),
+      fieldOf(t('apptTitle'), title),
+      fieldOf(t('when'), on),
+      h('div', { class: 'two' }, [fieldOf(t('from'), at), fieldOf(t('to'), to)]),
+      fieldOf(t('mtgPlace'), place),
+      fieldOf(t('note'), note),
+      h('p', { class: 'hint', text: t('apptPrivate') }),
+    ].filter(Boolean),
     [h('button', { class: 'btn primary', text: t('save'), onclick: function () {
-      api('/api/calendar?do=appt', { method: 'POST', body: { kind: kind, title: title.value, on: on.value, at: at.value, to: to.value, place: place.value, note: note.value } })
-        .then(function () { v.remove(); refreshSchedule(); })
+      var targetFor = forSel ? forSel.value : '';
+      API.calendar.createAppt(
+        { kind: kind, title: title.value, on: on.value, at: at.value, to: to.value, place: place.value, note: note.value },
+        targetFor ? { for: targetFor } : {},
+      ).then(function () { v.remove(); refreshSchedule(); })
         .catch(function (e) { err.hidden = false; err.textContent = errText(e.code); });
     } })]);
     setTimeout(function () { title.focus(); }, 30);
@@ -16031,10 +16389,17 @@
 
   /* ---- office hours ---- */
 
-  function openOfficeHours() {
+  function openOfficeHours(targetFor) {
+    var forUser = targetFor || '';
+    var qParams = forUser ? { for: forUser } : {};
     var rows = [];
     var list = h('div', { class: 'oh-edit' });
     var err = h('div', { class: 'notice err', hidden: true });
+    var sameSched = Boolean(S.sched && (S.sched.principal || S.user.username) === (forUser || S.user.username));
+    var approvalCb = h('input', {
+      type: 'checkbox',
+      checked: Boolean(sameSched && S.sched.officeApproval !== undefined ? S.sched.officeApproval : (!forUser && S.user.officeApproval)),
+    });
 
     /**
      * One row can be several days at the same hours.
@@ -16099,7 +16464,7 @@
       type: 'button', class: 'btn sm',
       onclick: function () {
         useFree.disabled = true;
-        api('/api/users?do=free').then(function (d) {
+        API.users.free(qParams).then(function (d) {
           var got = (d && d.windows) || [];
           if (!got.length) { err.hidden = false; err.textContent = t('officeNoAvailability'); useFree.disabled = false; return; }
           err.hidden = true;
@@ -16111,23 +16476,33 @@
       },
     }, [icon('clock'), h('span', { text: t('officeFromAvailability') })]);
 
-    var v = formModal(t('officeHours'), [
+    var v = formModal(t('officeHours') + (forUser ? ' · ' + nameOf(forUser) : ''), [
       h('p', { class: 'hint', text: t('officeHowTo') }), err, list,
       h('div', { class: 'oh-actions' }, [
         h('button', { type: 'button', class: 'btn sm', text: '+ ' + t('officeAdd'), onclick: function () { addRow(); } }),
         useFree,
       ]),
       h('p', { class: 'hint', text: t('officeFromAvailabilityWhy') }),
+      h('label', { class: 'inline-check' }, [approvalCb, t('officeApproval')]),
+      h('p', { class: 'hint', text: t('officeApprovalHint') }),
     ], [h('button', { class: 'btn primary', text: t('save'), onclick: function () {
       var windows = rows.reduce(function (all, r) { return all.concat(r.get()); }, []);
-      api('/api/calendar?do=office', { method: 'PUT', body: { windows: windows } })
-        .then(function () { v.remove(); refreshSchedule(); })
-        .catch(function (e) { err.hidden = false; err.textContent = errText(e.code); });
+      Promise.all([
+        API.calendar.saveOffice({ windows: windows }, qParams),
+        API.users.updateMe({ officeApproval: approvalCb.checked }, qParams),
+      ]).then(function () {
+        if (!forUser) S.user.officeApproval = approvalCb.checked;
+        v.remove();
+        refreshSchedule();
+      }).catch(function (e) { err.hidden = false; err.textContent = errText(e.code); });
     } })], { wide: true });
 
-    var mineNow = (S.sched && S.sched.officeHours) || null;
+    var mineNow = sameSched && S.sched.officeHours ? S.sched.officeHours : null;
     if (mineNow) fill(mineNow);
-    else api('/api/calendar?do=office').then(function (d) { fill(d.windows); }).catch(function () { addRow(); });
+    else API.calendar.office(qParams).then(function (d) {
+      if (d.officeApproval !== undefined) approvalCb.checked = Boolean(d.officeApproval);
+      fill(d.windows);
+    }).catch(function () { addRow(); });
   }
 
   /* ---- booking someone's office hours ---- */
@@ -16140,7 +16515,7 @@
       body.appendChild(h('p', { class: 'hint', text: t('bookPickHost') }));
       var box = h('div', { class: 'host-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
       body.appendChild(box);
-      api('/api/calendar?do=hosts').then(function (d) {
+      API.calendar.hosts().then(function (d) {
         clear(box);
         var hosts = d.hosts.filter(function (x) { return x.username !== S.user.username; });
         if (!hosts.length) { box.appendChild(h('p', { class: 'muted-line', text: t('bookNoHosts') })); return; }
@@ -16161,9 +16536,12 @@
       var slotsBox = h('div', { class: 'slot-days' }, [h('p', { class: 'muted-line', text: t('loading') })]);
       body.appendChild(slotsBox);
       var from = todayIso();
-      api('/api/calendar?do=slots&host=' + encodeURIComponent(who) + '&from=' + from + '&to=' + addDays(from, 20)).then(function (d) {
+      API.calendar.officeSlots({ host: who, from: from, to: addDays(from, 20) }).then(function (d) {
         clear(slotsBox);
         if (!d.slots.length) { slotsBox.appendChild(h('p', { class: 'muted-line', text: d.windows.length ? t('bookFull') : t('bookNoHours') })); return; }
+        if (d.officeApproval) {
+          slotsBox.appendChild(h('div', { class: 'notice warn', text: t('bookPublicApprovalNotice') }));
+        }
         if (d.slots.some(function (sl) { return sl.taken; })) {
           slotsBox.appendChild(h('p', { class: 'hint', text: t('bookTakenHint') }));
         }
@@ -16181,14 +16559,14 @@
               return h('button', {
                 type: 'button', class: 'slot' + (sl.taken ? ' taken' : ''),
                 title: sl.taken ? t(sl.reason === 'booking' ? 'bookTakenBooked' : 'bookTakenBusy') : '',
-                onclick: function () { confirmSlot(who, sl); },
+                onclick: function () { confirmSlot(who, sl, Boolean(d.officeApproval)); },
               }, [sl.at, sl.taken ? h('small', { text: t('bookBusyShort') }) : null]);
             })),
           ]));
         });
       }).catch(function () { clear(slotsBox); slotsBox.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
     }
-    function confirmSlot(who, sl) {
+    function confirmSlot(who, sl, needsApproval) {
       clear(body);
       var note = h('textarea', { rows: '3', maxlength: '1000', placeholder: t('bookNoteHint') });
       var err = h('div', { class: 'notice err', hidden: true });
@@ -16198,22 +16576,30 @@
           h('span', { text: whenWording(sl.on, sl.at, sl.to) }),
           sl.place ? h('small', { text: sl.place }) : null,
         ])]),
+        needsApproval ? h('div', { class: 'notice warn', text: t('bookPublicApprovalNotice') }) : null,
         // Said before they press, rather than refused after.
         sl.taken ? h('div', { class: 'notice warn', text: t(sl.reason === 'booking' ? 'bookTakenBooked' : 'bookTakenBusy') }) : null,
         err, fieldOf(t('bookNote'), note),
         h('div', { class: 'bc-actions' }, [
           h('button', { class: 'btn', text: '‹ ' + t('back'), onclick: function () { showSlots(who); } }),
           h('button', { class: 'btn primary', text: t('bookConfirm'), onclick: function (e) {
-            e.currentTarget.disabled = true;
-            api('/api/calendar?do=book', { method: 'POST', body: { host: who, on: sl.on, at: sl.at, note: note.value, anyway: Boolean(sl.taken) } })
-              .then(function () {
+            var btn = e.currentTarget;
+            btn.disabled = true;
+            API.calendar.book({ host: who, on: sl.on, at: sl.at, note: note.value, anyway: Boolean(sl.taken) })
+              .then(function (res) {
                 clear(body);
-                body.appendChild(h('div', { class: 'book-done' }, [h('span', { class: 'bd-tick', text: '✓' }),
-                  h('b', { text: t('bookDone') }), h('span', { text: nameOf(who) + ' · ' + whenWording(sl.on, sl.at, sl.to) }),
-                  sl.taken ? h('small', { text: t('bookDoneBusy') }) : null]));
+                var isPending = Boolean(res && res.pending);
+                body.appendChild(h('div', { class: 'book-done' }, [
+                  h('span', { class: 'bd-tick', text: isPending ? '⏳' : '✓' }),
+                  h('b', { text: isPending ? t('bookPendingDone') : t('bookDone') }),
+                  h('span', { text: nameOf(who) + ' · ' + whenWording(sl.on, sl.at, sl.to) }),
+                  isPending ? h('small', { text: t('bookPendingWait') })
+                    : (sl.taken ? h('small', { text: t('bookDoneBusy') }) : null),
+                ]));
                 refreshSchedule();
               })
               .catch(function (x) {
+                btn.disabled = false;
                 err.hidden = false; err.textContent = errText(x.code);
                 // Somebody took it in the meantime: back to the list, which
                 // will now show it as taken rather than simply losing it.
@@ -16221,7 +16607,7 @@
               });
           } }),
         ]),
-      ]));
+      ].filter(Boolean)));
     }
     if (host) showSlots(host); else chooseHost();
     return v;
@@ -16237,6 +16623,17 @@
    */
   function openFindTime(preset) {
     preset = preset || {};
+    var schedPrincipals = assistingFor('schedule');
+    var defaultFor = preset.forPrincipal !== undefined ? preset.forPrincipal : (S.schedFor || '');
+    var findForSel = schedPrincipals.length ? h('select', {}, [
+      h('option', { value: '', text: t('onBehalfSelf'), selected: !defaultFor }),
+    ].concat(schedPrincipals.map(function (a) {
+      return h('option', {
+        value: a.principal,
+        text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : ''),
+        selected: defaultFor === a.principal,
+      });
+    }))) : null;
     var draft = { assignees: (preset.people || []).slice() };
     var pickBox = h('div', { class: 'picker' });
     buildPeoplePicker(pickBox, draft, { compact: true });
@@ -16249,23 +16646,25 @@
     var out = h('div', { class: 'find-out' });
     var go = h('button', { class: 'btn primary', text: t('findGo') });
     var v = formModal(t('findTime'), [
+      findForSel ? fieldOf(t('findFor'), findForSel, t('findForHint')) : null,
       fieldOf(t('findWho'), pickBox, t('findWhoHint')),
       h('div', { class: 'find-opts' }, [fieldOf(t('findLength'), dur), fieldOf(t('findFrom'), from), fieldOf(t('findSpan'), span),
         fieldOf(t('findHours'), h('div', { class: 'two-inline' }, [dayFrom, h('span', { text: '–' }), dayTo]))]),
       h('label', { class: 'inline-check' }, [weekends, t('findWeekends')]),
       out,
-    ], [go], { wide: true, cls: 'find-modal' });
+    ].filter(Boolean), [go], { wide: true, cls: 'find-modal' });
 
     go.addEventListener('click', function () {
       clear(out);
       out.appendChild(h('p', { class: 'muted-line', text: t('findLooking') }));
       var body = { people: draft.assignees, duration: Number(dur.value), fromOn: from.value, toOn: addDays(from.value, Number(span.value) - 1),
         dayFrom: dayFrom.value, dayTo: dayTo.value, weekends: weekends.checked };
-      api('/api/calendar?do=find', { method: 'POST', body: body }).then(function (d) { drawFound(d); })
+      var targetFor = findForSel ? findForSel.value : '';
+      API.calendar.findTimes(body, targetFor ? { for: targetFor } : {}).then(function (d) { drawFound(d, targetFor); })
         .catch(function (e) { clear(out); out.appendChild(h('div', { class: 'notice err', text: errText(e.code) })); });
     });
 
-    function drawFound(d) {
+    function drawFound(d, targetFor) {
       clear(out);
       out.appendChild(h('div', { class: 'notice ' + (d.allFree ? 'ok' : 'warn'),
         text: (d.allFree ? t('findAllFree').replace('%n', String(d.people.length)) : t('findNoneFree')) +
@@ -16315,7 +16714,10 @@
           h('span', { class: 'grow' }),
           h('button', { class: 'btn primary sm', text: t('findMakeMeeting'), onclick: function () {
             v.remove();
-            openMeeting(null, { meetsOn: chosen.on, meetsAt: chosen.at, endsAt: chosen.to, people: d.people });
+            openMeeting(null, {
+              meetsOn: chosen.on, meetsAt: chosen.at, endsAt: chosen.to,
+              people: d.people, onBehalfOf: targetFor || '',
+            });
           } })]));
         var rowsBox = h('div', { class: 'as-rows' }, [h('div', { class: 'as-row as-ruler-row' }, [h('span', { class: 'as-name' }), ruler])]);
         var slotA = minutesOfClock(chosen.at); var slotB = minutesOfClock(chosen.to);
@@ -19339,6 +19741,1599 @@
       refreshNotifications().then(function () {
         if (event.data.id) openNotification(event.data.id);
       });
+    });
+  }
+
+  /* ======================================================================
+     Executive Desk & Personal Secretary (2026-12-07)
+     ====================================================================== */
+
+  var ASSISTANT_SCOPES_LIST = [
+    'schedule', 'tasks', 'meetings', 'documents',
+    'briefs', 'mail', 'viewAll', 'seeGoogleTitles', 'notify',
+  ];
+
+  function assistingFor(scope) {
+    var list = (S.user && S.user.assisting) || [];
+    return list.filter(function (a) {
+      if (!a || a.active === false) return false;
+      if (!scope) return true;
+      return Boolean(a.scopes && a.scopes[scope]);
+    });
+  }
+
+  function hasAssistantScope(principal, scope) {
+    if (!principal || !S.user) return false;
+    if (principal === S.user.username) return true;
+    return assistingFor(scope).some(function (a) { return a.principal === principal; });
+  }
+
+  function behalfBadge(username) {
+    if (!username) return null;
+    return h('span', {
+      class: 'badge-behalf',
+      text: t('actingForBadge').replace('%s', nameOf(username)),
+    });
+  }
+
+  function renderActAsBar(principal, onExit) {
+    var link = ((S.user && S.user.assisting) || []).filter(function (a) {
+      return a.principal === principal && a.active !== false;
+    })[0];
+    var activeScopes = ASSISTANT_SCOPES_LIST.filter(function (k) {
+      return link && link.scopes && link.scopes[k];
+    });
+    return h('div', { class: 'act-as-bar' }, [
+      h('div', { class: 'act-as-who' }, [
+        avatarNode(principal, 'sm'),
+        h('span', {}, [
+          t('actAsLabel') + ': ',
+          h('strong', { text: (link && link.principalName) || nameOf(principal) }),
+          link && link.roleLabel ? ' · ' + link.roleLabel : '',
+        ]),
+      ]),
+      h('div', { class: 'act-as-scopes' }, activeScopes.map(function (k) {
+        return h('span', { class: 'chip', text: t('scope_' + k) });
+      })),
+      onExit ? h('button', {
+        type: 'button', class: 'btn sm', text: t('actAsExit'), onclick: onExit,
+      }) : null,
+    ].filter(Boolean));
+  }
+
+  function refreshAuthUser() {
+    return API.auth.me().then(function (d) {
+      if (d && d.user) S.user = d.user;
+    }).catch(function () {});
+  }
+
+  function openTaskById(id) {
+    if (!id) return;
+    var hit = (S.tasks || []).filter(function (x) { return x.id === id; })[0];
+    if (hit) { openTask(hit); return; }
+    API.tasks.list().then(function (d) {
+      S.tasks = d.tasks || S.tasks;
+      var found = (S.tasks || []).filter(function (x) { return x.id === id; })[0];
+      if (found) openTask(found);
+    }).catch(function () {});
+  }
+
+  function openMeetingById(id) {
+    if (!id) return;
+    var hit = (S.meetings || []).filter(function (x) { return x.id === id; })[0];
+    if (hit) { openMeeting(hit); return; }
+    API.meetings.list().then(function (d) {
+      S.meetings = d.meetings || S.meetings;
+      var found = (S.meetings || []).filter(function (x) { return x.id === id; })[0];
+      if (found) openMeeting(found);
+    }).catch(function () {});
+  }
+
+  function openAssistantModal(opts) {
+    opts = opts || {};
+    var existing = opts.existing || null;
+    var activeUsers = (S.users || []).filter(function (u) { return u.active && !u.suspended; });
+
+    var principalVal = existing ? existing.principal : (opts.principal || (S.user && S.user.username) || '');
+    var principalSel = opts.allowPickPrincipal && !existing
+      ? h('select', {}, activeUsers.map(function (u) {
+          return h('option', {
+            value: u.username,
+            text: u.displayName + (u.position ? ' · ' + u.position : ''),
+            selected: u.username === principalVal,
+          });
+        }))
+      : null;
+
+    var assistantSel = existing
+      ? h('input', { type: 'text', disabled: true, value: (existing.assistantName || nameOf(existing.assistant)) + ' (' + existing.assistant + ')' })
+      : h('select', {}, [h('option', { value: '', text: '— ' + t('assistantPick') + ' —' })].concat(
+          groupedPeopleOptions(activeUsers)
+        ));
+
+    var roleIn = h('input', {
+      type: 'text', maxlength: '120',
+      value: existing ? (existing.roleLabel || '') : '',
+      placeholder: t('assistantRoleHint'),
+    });
+    var noteIn = h('textarea', { rows: '2', maxlength: '500' });
+    noteIn.value = existing ? (existing.note || '') : '';
+    var activeCb = h('input', { type: 'checkbox', checked: existing ? existing.active !== false : true });
+
+    var defaultScopes = {
+      schedule: true, tasks: true, meetings: true, documents: true,
+      briefs: true, mail: true, viewAll: false, seeGoogleTitles: false, notify: true,
+    };
+    var scopeState = existing && existing.scopes
+      ? Object.assign({}, defaultScopes, existing.scopes)
+      : Object.assign({}, defaultScopes);
+
+    var scopeGrid = h('div', { class: 'assistant-scope-grid' }, ASSISTANT_SCOPES_LIST.map(function (sc) {
+      var cb = h('input', { type: 'checkbox', checked: Boolean(scopeState[sc]) });
+      cb.addEventListener('change', function () { scopeState[sc] = cb.checked; });
+      return h('label', { class: 'assistant-scope-item' }, [
+        cb,
+        h('span', {}, [
+          h('b', { text: t('scope_' + sc) }),
+          h('small', { text: t('scopeDesc_' + sc) }),
+        ]),
+      ]);
+    }));
+
+    var err = h('div', { class: 'notice err', hidden: true });
+    var saveBtn = h('button', {
+      class: 'btn primary', text: t('save'),
+      onclick: function () {
+        var pName = principalSel ? principalSel.value : principalVal;
+        var aName = existing ? existing.assistant : assistantSel.value;
+        if (!aName) { err.hidden = false; err.textContent = t('errAssistantRequired'); return; }
+        if (aName === pName) { err.hidden = false; err.textContent = t('errSelfAssistant'); return; }
+        err.hidden = true;
+        saveBtn.disabled = true;
+        API.users.saveAssistant({
+          principal: pName,
+          assistant: aName,
+          roleLabel: roleIn.value.trim(),
+          scopes: scopeState,
+          active: activeCb.checked,
+          note: noteIn.value.trim(),
+        }).then(function () {
+          return refreshAuthUser();
+        }).then(function () {
+          v.remove();
+          if (opts.onSaved) opts.onSaved();
+        }).catch(function (x) {
+          saveBtn.disabled = false;
+          err.hidden = false;
+          err.textContent = errText(x.code);
+        });
+      },
+    });
+
+    var v = formModal(existing ? t('assistantEdit') : t('assistantAdd'), [
+      err,
+      principalSel ? fieldOf(t('assistantPrincipalPick'), principalSel) : null,
+      fieldOf(t('assistantPick'), assistantSel),
+      fieldOf(t('assistantRoleLabel'), roleIn),
+      fieldOf(t('assistantScopesLabel'), scopeGrid),
+      fieldOf(t('assistantNote'), noteIn),
+      h('label', { class: 'inline-check' }, [activeCb, t('assistantActive')]),
+    ].filter(Boolean), [saveBtn], { wide: true });
+  }
+
+  function myAssistantsBox() {
+    var wrap = h('div', { class: 'assistant-card' });
+    var statusMsg = h('div', { class: 'notice ok', hidden: true });
+    var errMsg = h('div', { class: 'notice err', hidden: true });
+    var listEl = h('div', { class: 'desk-section-list' });
+    var assistingEl = h('div', { class: 'desk-section-list' });
+
+    function sayOk(msg) { statusMsg.hidden = false; statusMsg.textContent = msg; errMsg.hidden = true; }
+    function sayErr(msg) { errMsg.hidden = false; errMsg.textContent = msg; statusMsg.hidden = true; }
+
+    var approvalCb = h('input', { type: 'checkbox', checked: Boolean(S.user && S.user.officeApproval) });
+    approvalCb.addEventListener('change', function () {
+      var want = approvalCb.checked;
+      approvalCb.disabled = true;
+      API.users.updateMe({ officeApproval: want }).then(function (d) {
+        approvalCb.disabled = false;
+        if (d && d.user) S.user.officeApproval = Boolean(d.user.officeApproval);
+        else S.user.officeApproval = want;
+      }).catch(function (err) {
+        approvalCb.disabled = false;
+        approvalCb.checked = !want;
+        sayErr(errText(err.code));
+      });
+    });
+
+    function paintAssisting() {
+      clear(assistingEl);
+      var myAssisting = (S.user && S.user.assisting) || [];
+      if (!myAssisting.length) {
+        assistingEl.appendChild(h('p', { class: 'muted-line', text: t('assistingWhoEmpty') }));
+        return;
+      }
+      myAssisting.forEach(function (a) {
+        var scopes = ASSISTANT_SCOPES_LIST.filter(function (k) { return a.scopes && a.scopes[k]; });
+        assistingEl.appendChild(h('div', { class: 'assistant-row' }, [
+          h('div', { class: 'assistant-row-info' }, [
+            h('strong', { text: (a.principalName || nameOf(a.principal)) + (a.roleLabel ? ' · ' + a.roleLabel : '') }),
+            h('div', { class: 'assistant-row-scopes' }, scopes.map(function (k) {
+              return h('span', { class: 'chip', text: t('scope_' + k) });
+            })),
+          ]),
+          h('button', {
+            type: 'button', class: 'btn sm', text: t('openDesk'),
+            onclick: function () { S.deskPrincipal = a.principal; location.hash = '#/desk'; },
+          }),
+        ]));
+      });
+    }
+
+    function loadAssistants() {
+      clear(listEl);
+      listEl.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+      API.users.assistants({ principal: S.user.username }).then(function (d) {
+        clear(listEl);
+        var rows = d.assistants || [];
+        if (!rows.length) {
+          listEl.appendChild(h('p', { class: 'muted-line', text: t('myAssistantsEmpty') }));
+        } else {
+          rows.forEach(function (row) {
+            var scopes = ASSISTANT_SCOPES_LIST.filter(function (k) { return row.scopes && row.scopes[k]; });
+            listEl.appendChild(h('div', { class: 'assistant-row' }, [
+              h('div', { class: 'assistant-row-info' }, [
+                h('div', { class: 'desk-switcher' }, [
+                  avatarNode(row.assistant, 'sm'),
+                  h('strong', { text: row.assistantName || row.name || nameOf(row.assistant) }),
+                  row.roleLabel ? h('span', { class: 'chip', text: row.roleLabel }) : null,
+                  row.active === false ? h('span', { class: 'chip', text: t('assistantInactive') }) : null,
+                ].filter(Boolean)),
+                h('div', { class: 'assistant-row-scopes' }, scopes.map(function (k) {
+                  return h('span', { class: 'chip', text: t('scope_' + k) });
+                })),
+                row.note ? h('small', { class: 'hint', text: row.note }) : null,
+              ]),
+              h('div', { class: 'desk-item-actions' }, [
+                h('button', {
+                  type: 'button', class: 'btn sm', text: t('edit'),
+                  onclick: function () {
+                    openAssistantModal({
+                      principal: S.user.username, existing: row,
+                      onSaved: function () { sayOk(t('assistantSaved')); loadAssistants(); },
+                    });
+                  },
+                }),
+                h('button', {
+                  type: 'button', class: 'btn sm danger', text: t('remove'),
+                  onclick: function () {
+                    if (!confirm(t('assistantRemoveAsk').replace('%s', nameOf(row.assistant)))) return;
+                    API.users.removeAssistant({ principal: S.user.username, assistant: row.assistant })
+                      .then(function () { return refreshAuthUser(); })
+                      .then(function () { sayOk(t('assistantRemoved')); loadAssistants(); })
+                      .catch(function (err) { sayErr(errText(err.code)); });
+                  },
+                }),
+              ]),
+            ]));
+          });
+        }
+        paintAssisting();
+      }).catch(function () {
+        clear(listEl);
+        listEl.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
+      });
+    }
+
+    wrap.appendChild(h('p', { class: 'hint', text: t('myAssistantsHelp') }));
+    wrap.appendChild(statusMsg);
+    wrap.appendChild(errMsg);
+    wrap.appendChild(h('label', { class: 'inline-check' }, [approvalCb, t('officeApproval')]));
+    wrap.appendChild(h('small', { class: 'hint', text: t('officeApprovalHint') }));
+    wrap.appendChild(listEl);
+    wrap.appendChild(h('div', { class: 'desk-item-actions' }, [
+      h('button', {
+        type: 'button', class: 'btn sm primary', text: '+ ' + t('assistantAdd'),
+        onclick: function () {
+          openAssistantModal({
+            principal: S.user.username,
+            onSaved: function () { sayOk(t('assistantSaved')); loadAssistants(); },
+          });
+        },
+      }),
+    ]));
+    wrap.appendChild(h('h4', { style: 'margin:8px 0 0;font-size:13.5px', text: t('assistingWhoTitle') }));
+    wrap.appendChild(assistingEl);
+    paintAssisting();
+    loadAssistants();
+    return wrap;
+  }
+
+  function assistantsSection(main, say) {
+    var sec = h('section', { class: 'card admin-org' });
+    var listBox = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+    sec.appendChild(h('div', { class: 'card-head' }, [
+      icon('people'),
+      h('h3', { text: t('adminAssistantsTitle') }),
+      h('span', { class: 'grow' }),
+      h('button', {
+        type: 'button', class: 'btn sm primary', text: '+ ' + t('assistantAdd'),
+        onclick: function () {
+          openAssistantModal({
+            allowPickPrincipal: true,
+            onSaved: function () { say(t('assistantSaved'), 'ok'); load(); },
+          });
+        },
+      }),
+    ]));
+    sec.appendChild(h('p', { class: 'hint', text: t('adminAssistantsHelp') }));
+    sec.appendChild(listBox);
+    main.appendChild(sec);
+
+    function load() {
+      clear(listBox);
+      listBox.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+      API.users.assistants({ all: 1 }).then(function (d) {
+        clear(listBox);
+        var links = d.links || [];
+        if (!links.length) {
+          listBox.appendChild(h('p', { class: 'muted-line', text: t('adminAssistantsEmpty') }));
+          return;
+        }
+        links.forEach(function (row) {
+          var scopes = ASSISTANT_SCOPES_LIST.filter(function (k) { return row.scopes && row.scopes[k]; });
+          listBox.appendChild(h('div', { class: 'assistant-row' }, [
+            h('div', { class: 'assistant-row-info' }, [
+              h('div', {}, [
+                h('strong', { text: (row.principalName || nameOf(row.principal)) }),
+                ' ← ',
+                h('strong', { text: (row.assistantName || nameOf(row.assistant)) }),
+                row.roleLabel ? ' · ' + row.roleLabel : '',
+                row.active === false ? h('span', { class: 'chip', text: t('assistantInactive') }) : null,
+              ]),
+              h('div', { class: 'assistant-row-scopes' }, scopes.map(function (k) {
+                return h('span', { class: 'chip', text: t('scope_' + k) });
+              })),
+            ]),
+            h('div', { class: 'desk-item-actions' }, [
+              h('button', {
+                type: 'button', class: 'btn sm', text: t('edit'),
+                onclick: function () {
+                  openAssistantModal({
+                    existing: row,
+                    onSaved: function () { say(t('assistantSaved'), 'ok'); load(); },
+                  });
+                },
+              }),
+              h('button', {
+                type: 'button', class: 'btn sm danger', text: t('remove'),
+                onclick: function () {
+                  if (!confirm(t('assistantRemoveAsk').replace('%s', nameOf(row.assistant)))) return;
+                  API.users.removeAssistant({ principal: row.principal, assistant: row.assistant })
+                    .then(function () { return refreshAuthUser(); })
+                    .then(function () { say(t('assistantRemoved'), 'ok'); load(); })
+                    .catch(function (err) { say(errText(err.code), 'err'); });
+                },
+              }),
+            ]),
+          ]));
+        });
+      }).catch(function () {
+        clear(listBox);
+        listBox.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
+      });
+    }
+    load();
+  }
+
+  function openNudgeModal(task, defaultPrincipal) {
+    var msgIn = h('textarea', { rows: '3', maxlength: '400', placeholder: t('nudgeMessageHint') });
+    var notice = h('div', { class: 'notice err', hidden: true });
+    var okBanner = h('div', { class: 'notice ok', hidden: true });
+    var cooldownBox = h('div', { class: 'notice warn', hidden: true });
+    var histBox = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('nudgeLoading') })]);
+
+    var sendBtn = h('button', {
+      type: 'button', class: 'btn primary', text: t('nudgeSend'),
+      onclick: function () {
+        notice.hidden = true;
+        okBanner.hidden = true;
+        sendBtn.disabled = true;
+        API.tasks.nudge({
+          id: task.id,
+          message: msgIn.value.trim(),
+          onBehalfOf: defaultPrincipal || task.onBehalfOf || undefined,
+        }).then(function (res) {
+          var count = (res && Array.isArray(res.recipients) ? res.recipients.length : (res && res.notified)) || 1;
+          okBanner.hidden = false;
+          okBanner.textContent = t('nudgeSentOk').replace('%n', String(count));
+          msgIn.value = '';
+          loadHistory();
+        }).catch(function (err) {
+          sendBtn.disabled = false;
+          notice.hidden = false;
+          notice.textContent = errText(err.code);
+          loadHistory();
+        });
+      },
+    });
+
+    function fmtRemain(sec) {
+      var mins = Math.max(1, Math.ceil((Number(sec) || 0) / 60));
+      var hh = Math.floor(mins / 60);
+      var mm = mins % 60;
+      return (hh ? hh + ' ' + t('hrsUnit') + ' ' : '') + mm + ' ' + t('minUnit');
+    }
+
+    function loadHistory() {
+      API.tasks.nudges(task.id).then(function (d) {
+        clear(histBox);
+        if (d.onCooldown) {
+          sendBtn.disabled = true;
+          cooldownBox.hidden = false;
+          cooldownBox.textContent = t('nudgeCooldownMsg').replace('%s', fmtRemain(d.secondsRemaining));
+        } else {
+          sendBtn.disabled = false;
+          cooldownBox.hidden = true;
+        }
+        var nudges = d.nudges || [];
+        if (!nudges.length) {
+          histBox.appendChild(h('p', { class: 'muted-line', text: t('nudgeEmpty') }));
+          return;
+        }
+        nudges.forEach(function (n) {
+          histBox.appendChild(h('div', { class: 'desk-item-row' }, [
+            h('div', { class: 'desk-item-main' }, [
+              h('b', { text: (n.senderName || nameOf(n.sender)) + (n.principal && n.principal !== n.sender ? ' (' + t('actingForBadge').replace('%s', n.principalName || nameOf(n.principal)) + ')' : '') }),
+              n.message ? h('span', { text: n.message }) : null,
+              h('small', { text: fmtWhen(n.createdAt) }),
+            ].filter(Boolean)),
+          ]));
+        });
+      }).catch(function () {
+        clear(histBox);
+        histBox.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
+      });
+    }
+
+    formModal(t('nudgeTitle') + ' · ' + task.title, [
+      notice,
+      okBanner,
+      cooldownBox,
+      h('p', { class: 'hint', text: t('nudgeRecipientsNote') }),
+      h('div', { class: 'desk-item-actions' }, [
+        h('button', { type: 'button', class: 'btn sm', text: t('nudgePreset1'), onclick: function () { msgIn.value = t('nudgePreset1'); } }),
+        h('button', { type: 'button', class: 'btn sm', text: t('nudgePreset2'), onclick: function () { msgIn.value = t('nudgePreset2'); } }),
+      ]),
+      fieldOf(t('nudgeMessage'), msgIn),
+      h('h4', { style: 'margin:8px 0 4px;font-size:13.5px', text: t('nudgeHistory') }),
+      histBox,
+    ], [sendBtn]);
+    loadHistory();
+  }
+
+  function buildChairNotesPanel(meeting, mtgPrincipals, opts) {
+    opts = opts || {};
+    var mine = (meeting.people || []).some(function (p) { return p.username === S.user.username; });
+    var notePrincipals = [];
+    if (mine || meeting.createdBy === S.user.username) notePrincipals.push(S.user.username);
+    (mtgPrincipals || []).forEach(function (a) {
+      var relevant = meeting.onBehalfOf === a.principal
+        || meeting.createdBy === a.principal
+        || (meeting.people || []).some(function (p) { return p.username === a.principal; });
+      if (relevant && notePrincipals.indexOf(a.principal) === -1) notePrincipals.push(a.principal);
+    });
+    if (!notePrincipals.length) return null;
+
+    var curPrincipal = notePrincipals[0];
+    var panel = h('div', { class: 'chair-note-panel', hidden: true });
+    var body = h('div', { class: 'desk-section-list' });
+    var statusMsg = h('div', { class: 'notice ok', hidden: true });
+    var errMsg = h('div', { class: 'notice err', hidden: true });
+
+    var principalSel = notePrincipals.length > 1
+      ? h('select', {
+          onchange: function () { curPrincipal = principalSel.value; loadAll(); },
+        }, notePrincipals.map(function (u) {
+          return h('option', { value: u, text: nameOf(u), selected: u === curPrincipal });
+        }))
+      : null;
+
+    panel.appendChild(h('div', { class: 'chair-note-head' }, [
+      h('h3', { text: t('chairNoteTitle') }),
+      h('span', { class: 'badge-precheck', text: t('chairNotePrivateBadge') }),
+      principalSel,
+    ].filter(Boolean)));
+    panel.appendChild(statusMsg);
+    panel.appendChild(errMsg);
+    panel.appendChild(body);
+
+    function loadAll() {
+      statusMsg.hidden = true;
+      errMsg.hidden = true;
+      clear(body);
+      body.appendChild(h('p', { class: 'muted-line', text: t('chairNoteLoading') }));
+      Promise.all([
+        API.meetings.getChairNote(meeting.id, curPrincipal),
+        API.meetings.actionItems(meeting.id, curPrincipal),
+      ]).then(function (pair) {
+        panel.hidden = false;
+        var note = (pair[0] && pair[0].note) || {};
+        var items = (pair[1] && pair[1].items) || [];
+        paintChairBody(note, items);
+      }).catch(function () {
+        panel.hidden = true;
+      });
+    }
+
+    function paintChairBody(note, items) {
+      clear(body);
+      var prepIn = h('textarea', { rows: '3', placeholder: t('chairPrepPlaceholder') });
+      prepIn.value = note.prepNote || '';
+      var sumIn = h('textarea', { rows: '3', placeholder: t('chairSummaryPlaceholder') });
+      sumIn.value = note.summaryNote || '';
+      var sentCb = h('input', { type: 'checkbox', checked: Boolean(note.summarySentAt) });
+
+      var saveNoteBtn = h('button', {
+        type: 'button', class: 'btn primary sm', text: t('chairNoteSave'),
+        onclick: function () {
+          saveNoteBtn.disabled = true;
+          API.meetings.saveChairNote({
+            meetingId: meeting.id,
+            principal: curPrincipal,
+            prepNote: prepIn.value,
+            summaryNote: sumIn.value,
+            markSummarySent: sentCb.checked,
+          }).then(function () {
+            statusMsg.hidden = false;
+            statusMsg.textContent = t('chairNoteSaved');
+            errMsg.hidden = true;
+            loadAll();
+          }).catch(function (err) {
+            saveNoteBtn.disabled = false;
+            errMsg.hidden = false;
+            errMsg.textContent = errText(err.code);
+          });
+        },
+      });
+
+      body.appendChild(fieldOf(t('chairPrepNote'), prepIn));
+      body.appendChild(fieldOf(t('chairSummaryNote'), sumIn));
+      body.appendChild(h('div', { class: 'desk-item-actions' }, [
+        h('label', { class: 'inline-check' }, [
+          sentCb,
+          note.summarySentAt ? t('chairSummarySentAt').replace('%s', fmtWhen(note.summarySentAt)) : t('chairSummarySent'),
+        ]),
+        h('span', { class: 'grow' }),
+        saveNoteBtn,
+      ]));
+
+      body.appendChild(h('h4', { style: 'margin:8px 0 4px;font-size:13.5px', text: t('mtgActionTitle') }));
+      var actionList = h('div', { class: 'chair-action-list' });
+      if (!items.length) {
+        actionList.appendChild(h('p', { class: 'muted-line', text: t('mtgActionEmpty') }));
+      } else {
+        items.forEach(function (it) {
+          var doneCb = h('input', { type: 'checkbox', checked: Boolean(it.done) });
+          doneCb.addEventListener('change', function () {
+            API.meetings.saveActionItem('PATCH', { id: it.id, done: doneCb.checked })
+              .then(function () { loadAll(); })
+              .catch(function (err) { doneCb.checked = !doneCb.checked; errMsg.hidden = false; errMsg.textContent = errText(err.code); });
+          });
+          actionList.appendChild(h('div', { class: 'chair-action-row' + (it.done ? ' done' : '') }, [
+            doneCb,
+            h('span', { class: 'chair-action-title', text: it.title }),
+            it.owner ? h('span', { class: 'chip', text: nameOf(it.owner) }) : null,
+            it.due ? h('span', { class: 'chip', text: fmtDate(it.due) }) : null,
+            it.taskId
+              ? h('button', {
+                  type: 'button', class: 'btn sm', text: t('mtgActionOpenTask'),
+                  onclick: function () { if (opts.closeModal) opts.closeModal(); openTaskById(it.taskId); },
+                })
+              : h('button', {
+                  type: 'button', class: 'btn sm', text: t('mtgActionConvert'),
+                  onclick: function () {
+                    if (!confirm(t('chairActionConvertConfirm').replace('%s', it.title))) return;
+                    API.meetings.convertActionItem({ id: it.id }).then(function (res) {
+                      if (res && res.task && Array.isArray(S.tasks)) S.tasks.push(res.task);
+                      loadAll();
+                    }).catch(function (err) { errMsg.hidden = false; errMsg.textContent = errText(err.code); });
+                  },
+                }),
+            h('button', {
+              type: 'button', class: 'btn ghost sm', text: '✕', 'aria-label': t('remove'),
+              onclick: function () {
+                API.meetings.saveActionItem('DELETE', it.id).then(function () { loadAll(); })
+                  .catch(function (err) { errMsg.hidden = false; errMsg.textContent = errText(err.code); });
+              },
+            }),
+          ].filter(Boolean)));
+        });
+      }
+      body.appendChild(actionList);
+
+      var activeUsers = (S.users || []).filter(function (u) { return u.active && !u.suspended; });
+      var actTitle = h('input', { type: 'text', maxlength: '200', placeholder: t('mtgActionTitleHint') });
+      var actOwner = h('select', {}, [h('option', { value: '', text: t('chairActionOwnerNone') })].concat(
+        groupedPeopleOptions(activeUsers)
+      ));
+      var actDue = h('input', { type: 'date', title: t('chairActionDue') });
+      var addActBtn = h('button', {
+        type: 'button', class: 'btn sm primary', text: '+ ' + t('mtgActionAdd'),
+        onclick: function () {
+          var titleText = actTitle.value.trim();
+          if (!titleText) { actTitle.focus(); return; }
+          addActBtn.disabled = true;
+          API.meetings.saveActionItem('POST', {
+            meetingId: meeting.id,
+            principal: curPrincipal,
+            title: titleText,
+            owner: actOwner.value || '',
+            due: actDue.value || '',
+          }).then(function () { loadAll(); })
+            .catch(function (err) { addActBtn.disabled = false; errMsg.hidden = false; errMsg.textContent = errText(err.code); });
+        },
+      });
+      body.appendChild(h('div', { class: 'add-row' }, [actTitle, actOwner, actDue, addActBtn]));
+    }
+
+    loadAll();
+    return panel;
+  }
+
+  function openBriefForm(opts) {
+    opts = opts || {};
+    var existing = opts.existing || null;
+    var principals = opts.principals || [];
+    if (!principals.length && opts.defaultPrincipal) {
+      principals = [{ username: opts.defaultPrincipal, name: nameOf(opts.defaultPrincipal) }];
+    }
+
+    var principalSel = existing
+      ? h('input', { type: 'text', disabled: true, value: existing.principalName || nameOf(existing.principal) })
+      : h('select', {}, principals.map(function (p) {
+          return h('option', {
+            value: p.username,
+            text: (p.name || nameOf(p.username)) + (p.role ? ' · ' + p.role : ''),
+            selected: p.username === (opts.defaultPrincipal || ''),
+          });
+        }));
+
+    var titleIn = h('input', { type: 'text', maxlength: '200', value: existing ? existing.title : '' });
+    var deptSel = h('select', {}, [h('option', { value: '', text: t('noDepartment') })].concat(
+      (S.departments || []).map(function (d) {
+        var curDept = existing ? existing.dept : ((S.user && S.user.department) || '');
+        return h('option', { value: d.key, text: deptOptionLabel(d), selected: curDept === d.key });
+      })
+    ));
+    var urgencySel = h('select', {}, ['low', 'normal', 'high', 'urgent'].map(function (u) {
+      return h('option', {
+        value: u, text: t('briefUrgency_' + u),
+        selected: (existing ? existing.urgency : 'normal') === u,
+      });
+    }));
+    var dueIn = h('input', { type: 'date', value: existing ? (existing.due || '') : '' });
+    var sumIn = h('textarea', { rows: '3' });
+    sumIn.value = existing ? (existing.summary || '') : '';
+    var bgIn = h('textarea', { rows: '3' });
+    bgIn.value = existing ? (existing.background || '') : '';
+    var recIn = h('input', { type: 'text', maxlength: '400', value: existing ? (existing.recommendation || '') : '' });
+    var linksIn = h('textarea', { rows: '2', placeholder: 'https://...' });
+    linksIn.value = existing && existing.links ? existing.links.map(function (l) { return l.url || ''; }).filter(Boolean).join('\n') : '';
+
+    var optRows = (existing && existing.options && existing.options.length)
+      ? existing.options.map(function (o) { return { id: o.id, label: o.label || '', pros: o.pros || '', cons: o.cons || '' }; })
+      : [{ label: '', pros: '', cons: '' }, { label: '', pros: '', cons: '' }];
+    var optBox = h('div', { class: 'desk-section-list' });
+    function drawOptRows() {
+      clear(optBox);
+      optRows.forEach(function (o, idx) {
+        var lblIn = h('input', { type: 'text', value: o.label, placeholder: t('briefOptionLabel') });
+        lblIn.addEventListener('input', function () { o.label = lblIn.value; });
+        var prosIn = h('input', { type: 'text', value: o.pros, placeholder: t('briefOptionPros') });
+        prosIn.addEventListener('input', function () { o.pros = prosIn.value; });
+        var consIn = h('input', { type: 'text', value: o.cons, placeholder: t('briefOptionCons') });
+        consIn.addEventListener('input', function () { o.cons = consIn.value; });
+        optBox.appendChild(h('div', { class: 'brief-option' }, [
+          h('div', { class: 'add-row' }, [
+            lblIn,
+            optRows.length > 1 ? h('button', {
+              type: 'button', class: 'btn ghost sm', text: '✕',
+              onclick: function () { optRows.splice(idx, 1); drawOptRows(); },
+            }) : null,
+          ].filter(Boolean)),
+          h('div', { class: 'two', style: 'margin-top:6px' }, [prosIn, consIn]),
+        ]));
+      });
+      optBox.appendChild(h('button', {
+        type: 'button', class: 'btn sm', text: '+ ' + t('briefOptionAdd'),
+        onclick: function () { optRows.push({ label: '', pros: '', cons: '' }); drawOptRows(); },
+      }));
+    }
+    drawOptRows();
+
+    var err = h('div', { class: 'notice err', hidden: true });
+    var submitBtn = h('button', {
+      type: 'button', class: 'btn primary', text: existing ? t('briefResubmit') : t('save'),
+      onclick: function () {
+        if (!titleIn.value.trim()) { err.hidden = false; err.textContent = t('errGeneric'); titleIn.focus(); return; }
+        submitBtn.disabled = true;
+        err.hidden = true;
+        var cleanOpts = optRows
+          .map(function (o) { return { id: o.id, label: (o.label || '').trim(), pros: (o.pros || '').trim(), cons: (o.cons || '').trim() }; })
+          .filter(function (o) { return Boolean(o.label); });
+        var linkList = linksIn.value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean);
+        var req = existing
+          ? API.desk.updateBrief({
+              id: existing.id,
+              action: 'resubmit',
+              title: titleIn.value.trim(),
+              dept: deptSel.value,
+              summary: sumIn.value.trim(),
+              background: bgIn.value.trim(),
+              options: cleanOpts,
+              recommendation: recIn.value.trim(),
+              urgency: urgencySel.value,
+              due: dueIn.value || '',
+              links: linkList,
+            })
+          : API.desk.submitBrief({
+              principal: principalSel.value,
+              title: titleIn.value.trim(),
+              dept: deptSel.value,
+              summary: sumIn.value.trim(),
+              background: bgIn.value.trim(),
+              options: cleanOpts,
+              recommendation: recIn.value.trim(),
+              urgency: urgencySel.value,
+              due: dueIn.value || '',
+              links: linkList,
+            });
+        req.then(function () {
+          v.remove();
+          if (opts.onSaved) opts.onSaved(Boolean(existing));
+        }).catch(function (x) {
+          submitBtn.disabled = false;
+          err.hidden = false;
+          err.textContent = errText(x.code);
+        });
+      },
+    });
+
+    var v = formModal(existing ? t('briefResubmit') : t('briefNew'), [
+      err,
+      fieldOf(t('briefPrincipal'), principalSel),
+      fieldOf(t('briefTitle'), titleIn),
+      h('div', { class: 'two' }, [
+        fieldOf(t('deptAccess'), deptSel),
+        fieldOf(t('briefUrgency'), urgencySel),
+      ]),
+      fieldOf(t('briefDue'), dueIn),
+      fieldOf(t('briefSummary'), sumIn),
+      fieldOf(t('briefBackground'), bgIn),
+      fieldOf(t('briefOptions'), optBox),
+      fieldOf(t('briefRecommendation'), recIn),
+      fieldOf(t('briefLinks'), linksIn),
+    ], [submitBtn], { wide: true });
+    setTimeout(function () { titleIn.focus(); }, 30);
+  }
+
+  function openBriefToTaskModal(brief, onDone) {
+    var activeUsers = (S.users || []).filter(function (u) { return u.active && !u.suspended; });
+    var titleIn = h('input', { type: 'text', maxlength: '200', value: brief.title || '' });
+    var assigneeSel = h('select', {}, [
+      h('option', { value: brief.submittedBy || S.user.username, text: brief.submittedByName || nameOf(brief.submittedBy || S.user.username) }),
+    ].concat(groupedPeopleOptions(activeUsers)));
+    if (brief.submittedBy) assigneeSel.value = brief.submittedBy;
+    var deptSel = h('select', {}, [h('option', { value: '', text: t('noDepartment') })].concat(
+      (S.departments || []).map(function (d) {
+        return h('option', { value: d.key, text: deptOptionLabel(d), selected: (brief.dept || '') === d.key });
+      })
+    ));
+    var dueIn = h('input', { type: 'date', value: brief.due || '' });
+    var err = h('div', { class: 'notice err', hidden: true });
+    var goBtn = h('button', {
+      type: 'button', class: 'btn primary', text: t('briefToTask'),
+      onclick: function () {
+        if (!titleIn.value.trim()) { titleIn.focus(); return; }
+        goBtn.disabled = true;
+        API.desk.briefToTask({
+          id: brief.id,
+          title: titleIn.value.trim(),
+          assignee: assigneeSel.value || brief.submittedBy,
+          dept: deptSel.value || '',
+          due: dueIn.value || null,
+        }).then(function (res) {
+          if (res && res.task && Array.isArray(S.tasks)) S.tasks.push(res.task);
+          v.remove();
+          if (onDone) onDone(res);
+        }).catch(function (x) {
+          goBtn.disabled = false;
+          err.hidden = false;
+          err.textContent = errText(x.code);
+        });
+      },
+    });
+    var v = formModal(t('briefToTask'), [
+      err,
+      fieldOf(t('briefTitle'), titleIn),
+      fieldOf(t('briefTaskAssignee'), assigneeSel),
+      h('div', { class: 'two' }, [fieldOf(t('deptAccess'), deptSel), fieldOf(t('chairActionDue'), dueIn)]),
+    ], [goBtn]);
+  }
+
+  function openRescheduleBookingModal(req, onDone) {
+    var onIn = h('input', { type: 'date', value: req.on || todayIso() });
+    var atIn = h('input', { type: 'time', value: req.at || '10:00' });
+    var toIn = h('input', { type: 'time', value: req.to || req.toTime || '11:00' });
+    var placeIn = h('input', { type: 'text', maxlength: '200', value: req.place || '' });
+    var noteIn = h('textarea', { rows: '2', maxlength: '500', placeholder: t('bookingDecideNote') });
+    var err = h('div', { class: 'notice err', hidden: true });
+
+    function submit(anyway) {
+      err.hidden = true;
+      API.calendar.decideBooking({
+        id: req.id,
+        action: 'reschedule',
+        on: onIn.value,
+        at: atIn.value,
+        to: toIn.value,
+        place: placeIn.value.trim(),
+        note: noteIn.value.trim(),
+        anyway: Boolean(anyway),
+      }).then(function () {
+        v.remove();
+        if (onDone) onDone();
+      }).catch(function (x) {
+        if (x.code === 'SLOT_TAKEN' && !anyway && confirm(t('bookingSlotTakenOverride'))) {
+          submit(true);
+          return;
+        }
+        err.hidden = false;
+        err.textContent = errText(x.code);
+      });
+    }
+
+    var v = formModal(t('bookingRescheduleTitle'), [
+      err,
+      fieldOf(t('when'), onIn),
+      h('div', { class: 'two' }, [fieldOf(t('from'), atIn), fieldOf(t('to'), toIn)]),
+      fieldOf(t('mtgPlace'), placeIn),
+      fieldOf(t('bookingDecideNote'), noteIn),
+    ], [h('button', { type: 'button', class: 'btn primary', text: t('save'), onclick: function () { submit(false); } })]);
+  }
+
+  function pageDesk(main) {
+    main.classList.add('wide');
+    var shell = h('div', { class: 'desk-shell' });
+    main.appendChild(shell);
+    var statusNotice = h('div', { class: 'notice ok', hidden: true });
+    var errorNotice = h('div', { class: 'notice err', hidden: true });
+    shell.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+
+    function setOk(msg) { statusNotice.hidden = false; statusNotice.textContent = msg; errorNotice.hidden = true; }
+    function setErr(msg) { errorNotice.hidden = false; errorNotice.textContent = msg; statusNotice.hidden = true; }
+
+    function reload() { renderPage(); }
+
+    API.desk.targets().then(function (tgtData) {
+      clear(shell);
+      var targets = tgtData.targets || [];
+      var principals = tgtData.principals || [];
+      var briefFilter = 'all';
+      var taskFilter = 'open';
+
+      function openNewBriefModal(defPrincipal) {
+        openBriefForm({
+          principals: principals,
+          defaultPrincipal: defPrincipal || (S.deskPrincipal || ''),
+          onSaved: function (isResub) {
+            setOk(t(isResub ? 'briefResubmitSuccess' : 'briefSubmitSuccess'));
+            reload();
+          },
+        });
+      }
+
+      function renderBriefCard(b, opts) {
+        opts = opts || {};
+        var isPrincipalSelf = Boolean(b.principal === S.user.username);
+        var cls = 'brief-card' + (b.urgency === 'urgent' ? ' urgent' : '') + (b.status === 'decided' ? ' decided' : '');
+        var card = h('div', { class: cls });
+
+        card.appendChild(h('div', { class: 'brief-header' }, [
+          h('div', { class: 'brief-badges' }, [
+            b.code ? h('span', { class: 't-code', text: b.code }) : null,
+            h('span', { class: 'chip', text: t('briefStatus_' + b.status) }),
+            h('span', { class: 'chip', text: t('briefUrgency_' + (b.urgency || 'normal')) }),
+            b.dept ? h('span', { class: 'chip dept', text: deptLabel(b.dept) }) : null,
+            b.due ? h('span', { class: 'chip', text: fmtDate(b.due) }) : null,
+          ].filter(Boolean)),
+          h('small', { class: 'hint', text: t('briefSubmittedBy').replace('%s', b.submittedByName || nameOf(b.submittedBy)) + (opts.showPrincipal ? ' → ' + (b.principalName || nameOf(b.principal)) : '') }),
+        ]));
+
+        card.appendChild(h('h4', { class: 'brief-title', text: b.title }));
+        if (b.summary) card.appendChild(h('p', { class: 'brief-summary', text: b.summary }));
+        if (b.background) card.appendChild(h('p', { class: 'hint', style: 'white-space:pre-wrap', text: b.background }));
+        if ((b.links || []).length) {
+          card.appendChild(h('div', { class: 'desk-item-actions' }, b.links.map(function (lnk) {
+            return h('a', { class: 'chip dept', target: '_blank', rel: 'noopener', href: lnk.url, text: lnk.label || lnk.url });
+          })));
+        }
+
+        var chosenOptId = (b.options && b.options[0]) ? b.options[0].id : '';
+        if ((b.options || []).length) {
+          card.appendChild(h('div', { class: 'brief-options' }, b.options.map(function (opt) {
+            var isRec = Boolean(b.recommendation && (opt.label === b.recommendation || opt.id === b.recommendation));
+            var isChosen = b.status === 'decided' && b.chosenOption === opt.id;
+            return h('div', { class: 'brief-option' + (isRec ? ' rec' : '') + (isChosen ? ' chosen' : '') }, [
+              h('div', { class: 'brief-option-head' }, [
+                h('strong', { text: opt.label }),
+                isRec ? h('span', { class: 'chip', text: t('briefRecommended') }) : null,
+                isChosen ? h('span', { class: 'badge-precheck', text: t('briefChosenOption') }) : null,
+              ].filter(Boolean)),
+              (opt.pros || opt.cons) ? h('div', { class: 'brief-pros-cons' }, [
+                opt.pros ? h('span', { text: '+ ' + opt.pros }) : h('span'),
+                opt.cons ? h('span', { text: '− ' + opt.cons }) : h('span'),
+              ]) : null,
+            ].filter(Boolean));
+          })));
+        }
+        if (b.recommendation) {
+          card.appendChild(h('p', { class: 'hint', text: t('briefRecommendation') + ': ' + b.recommendation }));
+        }
+        if (b.triageNote) {
+          card.appendChild(h('div', { class: 'brief-triage-box' }, [
+            h('strong', { style: 'font-size:12.5px', text: t('briefEditTriageNote') }),
+            h('span', { style: 'font-size:13.5px;white-space:pre-wrap', text: b.triageNote }),
+          ]));
+        }
+
+        if (opts.allowTriage && b.status !== 'decided' && (b.status === 'triage' || b.status === 'routed_back')) {
+          card.appendChild(h('div', { class: 'brief-actions' }, [
+            h('button', {
+              type: 'button', class: 'btn sm primary', text: t('briefMarkReady'),
+              onclick: function () {
+                API.desk.updateBrief({ id: b.id, action: 'ready' }).then(function () {
+                  setOk(t('briefTriageReadySuccess'));
+                  reload();
+                }).catch(function (err) { setErr(errText(err.code)); });
+              },
+            }),
+            h('button', {
+              type: 'button', class: 'btn sm', text: t('briefRouteBack'),
+              onclick: function () {
+                var note = prompt(t('briefTriageNotePrompt'), b.triageNote || '');
+                if (note === null) return;
+                API.desk.updateBrief({ id: b.id, action: 'route_back', triageNote: note }).then(function () {
+                  setOk(t('briefTriageRouteBackSuccess'));
+                  reload();
+                }).catch(function (err) { setErr(errText(err.code)); });
+              },
+            }),
+          ]));
+        }
+
+        if (b.status === 'routed_back' && b.submittedBy === S.user.username) {
+          card.appendChild(h('div', { class: 'brief-actions' }, [
+            h('button', {
+              type: 'button', class: 'btn sm primary', text: t('briefResubmit'),
+              onclick: function () {
+                openBriefForm({
+                  existing: b,
+                  principals: principals,
+                  onSaved: function () { setOk(t('briefResubmitSuccess')); reload(); },
+                });
+              },
+            }),
+          ]));
+        }
+
+        if (opts.inDesk && b.status !== 'decided') {
+          if (isPrincipalSelf) {
+            var decBox = h('div', { class: 'brief-decision-box' });
+            decBox.appendChild(h('strong', { text: t('briefDecideTitle') }));
+            if ((b.options || []).length) {
+              var optPick = h('div', { class: 'desk-section-list' });
+              var radioName = 'brief_opt_' + b.id;
+              b.options.forEach(function (opt, idx) {
+                var rd = h('input', { type: 'radio', name: radioName, value: opt.id, checked: idx === 0 });
+                rd.addEventListener('change', function () { if (rd.checked) chosenOptId = opt.id; });
+                optPick.appendChild(h('label', { class: 'inline-check' }, [rd, opt.label]));
+              });
+              decBox.appendChild(fieldOf(t('briefPickOption'), optPick));
+            } else {
+              decBox.appendChild(h('p', { class: 'hint', text: t('briefNoOptions') }));
+            }
+            var decNote = h('textarea', { rows: '2', placeholder: t('briefDecisionNote') });
+            var followCb = h('input', { type: 'checkbox', checked: true });
+            var decBtn = h('button', {
+              type: 'button', class: 'btn primary sm', text: t('briefDecideSubmit'),
+              onclick: function () {
+                decBtn.disabled = true;
+                API.desk.decideBrief({
+                  id: b.id,
+                  chosenOption: chosenOptId,
+                  decisionNote: decNote.value.trim(),
+                  createFollowUpTask: followCb.checked,
+                }).then(function (res) {
+                  if (res && res.task && Array.isArray(S.tasks)) S.tasks.push(res.task);
+                  setOk(t('briefDecideSuccess'));
+                  reload();
+                }).catch(function (err) {
+                  decBtn.disabled = false;
+                  setErr(errText(err.code));
+                });
+              },
+            });
+            decBox.appendChild(fieldOf(t('briefDecisionNote'), decNote));
+            decBox.appendChild(h('div', { class: 'desk-item-actions' }, [
+              h('label', { class: 'inline-check' }, [followCb, t('briefCreateFollowUp')]),
+              h('span', { class: 'grow' }),
+              decBtn,
+            ]));
+            card.appendChild(decBox);
+          } else {
+            card.appendChild(h('p', { class: 'hint', text: t('briefDecisionLockHint') }));
+          }
+        }
+
+        if (b.status === 'decided') {
+          var chosenObj = (b.options || []).filter(function (o) { return o.id === b.chosenOption; })[0];
+          card.appendChild(h('div', { class: 'brief-triage-box' }, [
+            chosenObj ? h('div', {}, [h('strong', { text: t('briefChosenOption') + ': ' }), chosenObj.label]) : null,
+            b.decisionNote ? h('div', { style: 'white-space:pre-wrap', text: b.decisionNote }) : null,
+            b.decidedAt ? h('small', { class: 'hint', text: fmtWhen(b.decidedAt) }) : null,
+          ].filter(Boolean)));
+          card.appendChild(h('div', { class: 'brief-actions' }, [
+            b.taskId
+              ? h('button', {
+                  type: 'button', class: 'btn sm', text: t('mtgActionOpenTask'),
+                  onclick: function () { openTaskById(b.taskId); },
+                })
+              : (opts.inDesk ? h('button', {
+                  type: 'button', class: 'btn sm primary', text: t('briefToTask'),
+                  onclick: function () {
+                    openBriefToTaskModal(b, function () { setOk(t('briefToTaskSuccess')); reload(); });
+                  },
+                }) : null),
+          ].filter(Boolean)));
+        }
+        return card;
+      }
+
+      if (!targets.length) {
+        var submitBox = h('div', { class: 'desk-submit-panel' }, [
+          h('div', { class: 'desk-head' }, [
+            h('h2', { style: 'margin:0;font-size:18px', text: t('navDesk') }),
+            h('span', { class: 'grow' }),
+            h('button', {
+              type: 'button', class: 'btn primary', text: '+ ' + t('briefNew'),
+              onclick: function () { openNewBriefModal(''); },
+            }),
+          ]),
+          h('p', { class: 'hint', style: 'margin:0', text: t('deskStaffIntro') }),
+        ]);
+        shell.appendChild(statusNotice);
+        shell.appendChild(errorNotice);
+        shell.appendChild(submitBox);
+
+        var mineWrap = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+        var myBookingsWrap = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+        shell.appendChild(h('h3', { style: 'margin:8px 0 0', text: t('deskSubmitSection') }));
+        shell.appendChild(mineWrap);
+        shell.appendChild(h('h3', { style: 'margin:8px 0 0', text: t('myBookingsTitle') }));
+        shell.appendChild(myBookingsWrap);
+
+        Promise.all([
+          API.desk.briefs({ mine: 1 }),
+          API.calendar.bookingRequests({ mine: 1 }),
+        ]).then(function (res) {
+          clear(mineWrap);
+          var myBriefs = (res[0] && res[0].briefs) || [];
+          if (!myBriefs.length) mineWrap.appendChild(h('p', { class: 'muted-line', text: t('briefMineEmpty') }));
+          else myBriefs.forEach(function (b) { mineWrap.appendChild(renderBriefCard(b, { showPrincipal: true })); });
+
+          clear(myBookingsWrap);
+          var reqs = (res[1] && res[1].requests) || [];
+          if (!reqs.length) myBookingsWrap.appendChild(h('p', { class: 'muted-line', text: t('myBookingsEmpty') }));
+          else reqs.forEach(function (req) {
+            myBookingsWrap.appendChild(h('div', { class: 'booking-queue-card' }, [
+              h('div', { class: 'booking-queue-top' }, [
+                h('div', {}, [
+                  h('strong', { text: (req.hostName || nameOf(req.host)) + ' · ' + whenWording(req.on, req.at, req.to || req.toTime) }),
+                  req.place ? h('div', { class: 'hint', text: req.place }) : null,
+                ]),
+                h('span', { class: 'chip', text: t('bookingStatus_' + req.status) }),
+              ]),
+              req.decisionNote ? h('p', { class: 'hint', style: 'margin:0', text: req.decisionNote }) : null,
+            ].filter(Boolean)));
+          });
+        }).catch(function () {
+          clear(mineWrap);
+          mineWrap.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
+        });
+        return;
+      }
+
+      if (!S.deskPrincipal || !targets.some(function (tg) { return tg.username === S.deskPrincipal; })) {
+        S.deskPrincipal = targets[0].username;
+      }
+      var activeTarget = targets.filter(function (tg) { return tg.username === S.deskPrincipal; })[0] || targets[0];
+
+      shell.appendChild(h('div', { class: 'desk-head' }, [
+        h('div', { class: 'desk-switcher' }, targets.map(function (tg) {
+          return h('button', {
+            type: 'button',
+            class: 'desk-switcher-btn' + (tg.username === activeTarget.username ? ' on' : ''),
+            onclick: function () {
+              if (S.deskPrincipal !== tg.username) {
+                S.deskPrincipal = tg.username;
+                S.deskViewAll = false;
+                renderPage();
+              }
+            },
+          }, [
+            avatarNode(tg.username, 'sm'),
+            h('span', { text: tg.isSelf ? t('deskPrincipalSelf') : (tg.name || nameOf(tg.username)) }),
+            (!tg.isSelf && tg.roleLabel) ? h('small', { text: tg.roleLabel }) : null,
+          ].filter(Boolean));
+        })),
+        h('span', { class: 'grow' }),
+        h('button', {
+          type: 'button', class: 'btn primary sm', text: '+ ' + t('briefNew'),
+          onclick: function () { openNewBriefModal(activeTarget.username); },
+        }),
+      ]));
+
+      if (!activeTarget.isSelf) {
+        shell.appendChild(renderActAsBar(activeTarget.username, function () {
+          var selfTarget = targets.filter(function (tg) { return tg.isSelf; })[0];
+          if (selfTarget) { S.deskPrincipal = selfTarget.username; S.deskViewAll = false; renderPage(); }
+          else location.hash = '#/home';
+        }));
+      }
+
+      shell.appendChild(statusNotice);
+      shell.appendChild(errorNotice);
+
+      var kpiBox = h('div', { class: 'desk-kpis' });
+      var tabBar = h('div', { class: 'desk-tabs' });
+      var tabBody = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+      shell.appendChild(kpiBox);
+      shell.appendChild(tabBar);
+      shell.appendChild(tabBody);
+
+      API.desk.overview(activeTarget.username, S.deskViewAll ? { viewAll: 1 } : {}).then(function (ov) {
+        clear(kpiBox);
+        var kpis = ov.kpis || {};
+        [
+          ['doc', 'deskKpiDocs', kpis.pendingApprovalsCount || 0, 'today', 'var(--f-berry)'],
+          ['alert', 'deskKpiBriefs', kpis.urgentBriefsCount || 0, 'briefs', 'var(--u-late)'],
+          ['clock', 'deskKpiTasks', kpis.overdueTasksCount || 0, 'tasks', 'var(--f-gold)'],
+          ['calplus', 'deskKpiBookings', kpis.pendingBookingsCount || 0, 'bookings', 'var(--done)'],
+        ].forEach(function (item) {
+          kpiBox.appendChild(h('button', {
+            type: 'button', class: 'desk-kpi', style: '--k:' + item[4],
+            onclick: function () { S.deskTab = item[3]; drawTabs(ov); drawTabContent(ov); },
+          }, [
+            h('span', { class: 'desk-kpi-ic' }, [icon(item[0])]),
+            h('span', { class: 'desk-kpi-tx' }, [
+              h('b', { text: String(item[2]) }),
+              h('span', { text: t(item[1]) }),
+            ]),
+          ]));
+        });
+
+        function drawTabs() {
+          clear(tabBar);
+          var tabs = [
+            ['today', 'deskTabToday', null],
+            ['briefs', 'deskTabBriefs', (ov.briefs || []).length],
+            ['tasks', 'deskTabTasks', ov.taskCounts ? ov.taskCounts.open : null],
+            ['weekly', 'deskTabWeekly', null],
+            ['bookings', 'deskTabBookings', (ov.bookingRequests || []).length],
+          ];
+          tabs.forEach(function (tb) {
+            tabBar.appendChild(h('button', {
+              type: 'button',
+              class: 'desk-tab' + (S.deskTab === tb[0] ? ' on' : ''),
+              onclick: function () { S.deskTab = tb[0]; drawTabs(); drawTabContent(ov); },
+            }, [
+              h('span', { text: t(tb[1]) }),
+              tb[2] !== null ? h('span', { class: 'n', text: String(tb[2]) }) : null,
+            ].filter(Boolean)));
+          });
+        }
+
+        function drawTabContent(data) {
+          clear(tabBody);
+          var sc = data.scopes || {};
+
+          if (S.deskTab === 'today') {
+            var grid = h('div', { class: 'desk-grid' });
+
+            var apptsCard = h('section', { class: 'card' }, [
+              h('div', { class: 'card-head' }, [icon('event'), h('h3', { text: t('deskTodaySchedule') })]),
+            ]);
+            if (!sc.schedule) {
+              apptsCard.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') }));
+            } else if (!(data.todayAppointments || []).length) {
+              apptsCard.appendChild(h('p', { class: 'muted-line', text: t('deskNoAppts') }));
+            } else {
+              if (!activeTarget.isSelf && !sc.seeGoogleTitles) {
+                apptsCard.appendChild(h('p', { class: 'hint', text: t('deskGoogleTitleHiddenHint') }));
+              }
+              var aList = h('div', { class: 'desk-section-list' });
+              data.todayAppointments.forEach(function (a) {
+                aList.appendChild(h('div', { class: 'desk-item-row' }, [
+                  h('div', { class: 'desk-item-main' }, [
+                    h('b', { text: a.title }),
+                    h('small', { text: whenWording(a.on, a.at, a.to || a.toTime) + (a.place ? ' · ' + a.place : '') }),
+                  ]),
+                  h('button', {
+                    type: 'button', class: 'btn sm', text: t('edit'),
+                    onclick: function () {
+                      openAppointment({
+                        id: a.id, kind: a.kind, title: a.title, on: a.on,
+                        at: a.at, to: a.to || a.toTime, place: a.place, note: a.note,
+                        with: a.with, bookingId: a.bookingId, mine: true,
+                      });
+                    },
+                  }),
+                ]));
+              });
+              apptsCard.appendChild(aList);
+            }
+            grid.appendChild(apptsCard);
+
+            var docsCard = h('section', { class: 'card' }, [
+              h('div', { class: 'card-head' }, [icon('doc'), h('h3', { text: t('deskPendingDocsTitle') })]),
+            ]);
+            if (!sc.documents) {
+              docsCard.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') }));
+            } else if (!(data.pendingDocs || []).length) {
+              docsCard.appendChild(h('p', { class: 'muted-line', text: t('deskNoDocs') }));
+            } else {
+              var dList = h('div', { class: 'desk-section-list' });
+              data.pendingDocs.forEach(function (doc) {
+                dList.appendChild(h('div', {
+                  class: 'desk-item-row', style: 'cursor:pointer',
+                  onclick: function () { openDoc(doc.id); },
+                }, [
+                  h('div', { class: 'desk-item-main' }, [
+                    h('b', { text: (doc.code ? doc.code + ' · ' : '') + doc.title }),
+                    h('small', { text: (doc.stepLabel || '') + (doc.department ? ' · ' + deptLabel(doc.department) : '') }),
+                  ]),
+                  h('div', { class: 'desk-item-actions' }, [
+                    behalfBadge(doc.onBehalfOf),
+                    doc.precheckedBy ? h('span', { class: 'badge-precheck', text: t('docPrecheckDone') }) : null,
+                  ].filter(Boolean)),
+                ]));
+              });
+              docsCard.appendChild(dList);
+            }
+            grid.appendChild(docsCard);
+
+            var mtgCard = h('section', { class: 'card' }, [
+              h('div', { class: 'card-head' }, [icon('meeting'), h('h3', { text: t('deskUpcomingMtgsTitle') })]),
+            ]);
+            if (!sc.meetings) {
+              mtgCard.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') }));
+            } else {
+              if ((data.meetingsNeedingSummary || []).length) {
+                mtgCard.appendChild(h('h4', { style: 'margin:0 0 6px;font-size:13px', text: t('deskSummaryDueTitle') + ' (' + t('deskSummaryCount').replace('%n', String(data.meetingsNeedingSummary.length)) + ')' }));
+                var sList = h('div', { class: 'desk-section-list', style: 'margin-bottom:10px' });
+                data.meetingsNeedingSummary.forEach(function (m) {
+                  sList.appendChild(h('div', {
+                    class: 'desk-item-row', style: 'cursor:pointer',
+                    onclick: function () { openMeetingById(m.id); },
+                  }, [
+                    h('div', { class: 'desk-item-main' }, [
+                      h('b', { text: m.title }),
+                      h('small', { text: m.meetsOn + (m.meetsAt ? ' ' + m.meetsAt : '') + (m.place ? ' · ' + m.place : '') }),
+                    ]),
+                    h('span', { class: 'badge-precheck', text: t('mtgNeedSummaryBadge') }),
+                  ]));
+                });
+                mtgCard.appendChild(sList);
+              }
+              if (!(data.upcomingMeetings || []).length) {
+                mtgCard.appendChild(h('p', { class: 'muted-line', text: t('deskNoMtgs') }));
+              } else {
+                var uList = h('div', { class: 'desk-section-list' });
+                data.upcomingMeetings.forEach(function (m) {
+                  uList.appendChild(h('div', {
+                    class: 'desk-item-row', style: 'cursor:pointer',
+                    onclick: function () { openMeetingById(m.id); },
+                  }, [
+                    h('div', { class: 'desk-item-main' }, [
+                      h('b', { text: m.title }),
+                      h('small', { text: m.meetsOn + (m.meetsAt ? ' ' + m.meetsAt : '') + (m.place ? ' · ' + m.place : '') }),
+                    ]),
+                    behalfBadge(m.onBehalfOf),
+                  ].filter(Boolean)));
+                });
+                mtgCard.appendChild(uList);
+              }
+            }
+            grid.appendChild(mtgCard);
+
+            var taskCard = h('section', { class: 'card' }, [
+              h('div', { class: 'card-head' }, [icon('task'), h('h3', { text: t('deskTabTasks') })]),
+            ]);
+            if (!sc.tasks && !sc.viewAll) {
+              taskCard.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') }));
+            } else {
+              var topTasks = (data.overdueTasks || []).concat(data.dueSoonTasks || []).slice(0, 8);
+              if (!topTasks.length) {
+                taskCard.appendChild(h('p', { class: 'muted-line', text: t('deskTaskEmpty') }));
+              } else {
+                var tList = h('div', { class: 'desk-section-list' });
+                topTasks.forEach(function (tk) {
+                  tList.appendChild(h('div', { class: 'desk-item-row' }, [
+                    h('div', { class: 'desk-item-main', style: 'cursor:pointer', onclick: function () { openTaskById(tk.id); } }, [
+                      h('b', { text: (tk.code ? tk.code + ' · ' : '') + tk.title }),
+                      h('small', { text: (tk.dueDate ? fmtDate(tk.dueDate) : t('noDue')) + ' · ' + statusLabel(tk.status) }),
+                    ]),
+                    h('button', {
+                      type: 'button', class: 'btn sm nudge-btn',
+                      onclick: function () { openNudgeModal(tk, activeTarget.username); },
+                    }, [icon('bell'), h('span', { text: t('nudgeBtn') })]),
+                  ]));
+                });
+                taskCard.appendChild(tList);
+              }
+            }
+            grid.appendChild(taskCard);
+            tabBody.appendChild(grid);
+            return;
+          }
+
+          if (S.deskTab === 'briefs') {
+            if (!sc.briefs) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
+            var fSeg = h('div', { class: 'seg wrap' }, [
+              ['all', 'briefFilterAll'], ['triage', 'briefStatus_triage'],
+              ['ready', 'briefStatus_ready'], ['routed_back', 'briefStatus_routed_back'],
+              ['decided', 'briefStatus_decided'],
+            ].map(function (p) {
+              return h('button', {
+                type: 'button', class: briefFilter === p[0] ? 'on' : '', text: t(p[1]),
+                onclick: function () { briefFilter = p[0]; loadBriefsList(); },
+              });
+            }));
+            tabBody.appendChild(h('div', { class: 'desk-head' }, [
+              fSeg,
+              h('span', { class: 'grow' }),
+              h('button', { type: 'button', class: 'btn sm primary', text: '+ ' + t('briefNew'), onclick: function () { openNewBriefModal(activeTarget.username); } }),
+            ]));
+            var briefsListEl = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+            tabBody.appendChild(briefsListEl);
+
+            function loadBriefsList() {
+              Array.prototype.forEach.call(fSeg.children, function (b, i) {
+                var keys = ['all', 'triage', 'ready', 'routed_back', 'decided'];
+                b.classList.toggle('on', keys[i] === briefFilter);
+              });
+              API.desk.briefs({ for: activeTarget.username, status: briefFilter === 'all' ? undefined : briefFilter })
+                .then(function (d) {
+                  clear(briefsListEl);
+                  var list = d.briefs || [];
+                  if (!list.length) { briefsListEl.appendChild(h('p', { class: 'muted-line', text: t('briefEmpty') })); return; }
+                  list.forEach(function (b) {
+                    briefsListEl.appendChild(renderBriefCard(b, { inDesk: true, allowTriage: true }));
+                  });
+                }).catch(function () { clear(briefsListEl); briefsListEl.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
+            }
+            loadBriefsList();
+            return;
+          }
+
+          if (S.deskTab === 'tasks') {
+            if (!sc.tasks && !sc.viewAll) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
+            var viewAllCb = (activeTarget.isSelf || sc.viewAll) ? h('input', {
+              type: 'checkbox', checked: Boolean(S.deskViewAll),
+              onchange: function () { S.deskViewAll = viewAllCb.checked; renderPage(); },
+            }) : null;
+            var tSeg = h('div', { class: 'seg wrap' }, [
+              ['all', 'deskTaskFilterAll'], ['overdue', 'deskTaskFilterOverdue'],
+              ['soon', 'deskTaskFilterSoon'], ['open', 'deskTaskFilterOpen'], ['done', 'deskTaskFilterDone'],
+            ].map(function (p) {
+              return h('button', {
+                type: 'button', class: taskFilter === p[0] ? 'on' : '', text: t(p[1]),
+                onclick: function () { taskFilter = p[0]; drawDeskTasks(); },
+              });
+            }));
+            tabBody.appendChild(h('div', { class: 'desk-head' }, [
+              tSeg,
+              h('span', { class: 'grow' }),
+              viewAllCb ? h('label', { class: 'inline-check' }, [viewAllCb, t('deskViewAllToggle')]) : null,
+            ].filter(Boolean)));
+            var deskTasksList = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+            tabBody.appendChild(deskTasksList);
+
+            var fetchedTasks = [];
+            function drawDeskTasks() {
+              Array.prototype.forEach.call(tSeg.children, function (b, i) {
+                var keys = ['all', 'overdue', 'soon', 'open', 'done'];
+                b.classList.toggle('on', keys[i] === taskFilter);
+              });
+              clear(deskTasksList);
+              var today = todayIso();
+              var plus7 = addDays(today, 7);
+              var filtered = fetchedTasks.filter(function (tk) {
+                if (taskFilter === 'done') return tk.status === 'done';
+                if (taskFilter === 'open') return tk.status !== 'done';
+                if (taskFilter === 'overdue') return tk.status !== 'done' && tk.dueDate && tk.dueDate < today;
+                if (taskFilter === 'soon') return tk.status !== 'done' && tk.dueDate && tk.dueDate >= today && tk.dueDate <= plus7;
+                return true;
+              });
+              if (!filtered.length) { deskTasksList.appendChild(h('p', { class: 'muted-line', text: t('deskTaskEmpty') })); return; }
+              filtered.forEach(function (tk) {
+                deskTasksList.appendChild(h('div', { class: 'desk-item-row' }, [
+                  h('div', { class: 'desk-item-main', style: 'cursor:pointer', onclick: function () { openTask(tk); } }, [
+                    h('div', { class: 'desk-item-actions' }, [
+                      tk.code ? h('span', { class: 't-code', text: tk.code }) : null,
+                      h('b', { text: tk.title }),
+                      behalfBadge(tk.onBehalfOf),
+                    ].filter(Boolean)),
+                    h('small', { text: (tk.dueDate ? fmtDate(tk.dueDate) : t('noDue')) + ' · ' + statusLabel(tk.status) + (tk.department ? ' · ' + deptLabel(tk.department) : '') }),
+                  ]),
+                  tk.status !== 'done' ? h('button', {
+                    type: 'button', class: 'btn sm nudge-btn',
+                    onclick: function () { openNudgeModal(tk, activeTarget.username); },
+                  }, [icon('bell'), h('span', { text: t('nudgeBtn') })]) : null,
+                ].filter(Boolean)));
+              });
+            }
+
+            API.tasks.list({ for: activeTarget.username, viewAll: S.deskViewAll ? 1 : undefined })
+              .then(function (d) { fetchedTasks = d.tasks || []; drawDeskTasks(); })
+              .catch(function () { clear(deskTasksList); deskTasksList.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
+            return;
+          }
+
+          if (S.deskTab === 'weekly') {
+            if (!sc.tasks && !sc.viewAll) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
+            tabBody.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
+            API.desk.weekly(activeTarget.username, S.deskViewAll ? { viewAll: 1 } : {}).then(function (d) {
+              clear(tabBody);
+              var s = d.summary || {};
+              var c = s.counts || {};
+              var p = s.period || {};
+              tabBody.appendChild(h('p', { class: 'hint', text: t('weeklyPeriod').replace('%a', p.from || '').replace('%b', p.to || '') }));
+              if ((s.byDepartment || []).length) {
+                tabBody.appendChild(h('h4', { style: 'margin:4px 0', text: t('weeklyByDept') }));
+                tabBody.appendChild(h('div', { class: 'tablewrap' }, [
+                  h('table', { class: 'desk-weekly-table' }, [
+                    h('thead', {}, [h('tr', {}, [
+                      h('th', { text: t('deptAccess') }),
+                      h('th', { class: 'num', text: t('weeklyColOpen') }),
+                      h('th', { class: 'num', text: t('weeklyColLate') }),
+                      h('th', { class: 'num', text: t('weeklyColSoon') }),
+                      h('th', { class: 'num', text: t('weeklyColDone') }),
+                    ])]),
+                    h('tbody', {}, s.byDepartment.map(function (row) {
+                      return h('tr', {}, [
+                        h('td', { text: row.label }),
+                        h('td', { class: 'num', text: String(row.open) }),
+                        h('td', { class: 'num', text: String(row.overdue) }),
+                        h('td', { class: 'num', text: String(row.dueSoon) }),
+                        h('td', { class: 'num', text: String(row.doneRecent) }),
+                      ]);
+                    })),
+                  ]),
+                ]));
+              }
+              tabBody.appendChild(h('h4', { style: 'margin:8px 0 4px', text: t('weeklyLineTitle') }));
+              var lineArea = h('textarea', { class: 'desk-line-box', readonly: true });
+              lineArea.value = d.lineText || '';
+              var copyBtn = h('button', {
+                type: 'button', class: 'btn sm', text: t('weeklyCopyLine'),
+                onclick: function () {
+                  (navigator.clipboard ? navigator.clipboard.writeText(lineArea.value) : Promise.reject()).then(function () {
+                    copyBtn.textContent = t('codeCopied');
+                    setTimeout(function () { copyBtn.textContent = t('weeklyCopyLine'); }, 1500);
+                  }).catch(function () { lineArea.focus(); lineArea.select(); });
+                },
+              });
+              var noteIn = h('input', { type: 'text', maxlength: '300', placeholder: t('weeklySendNote') });
+              var sendWBtn = h('button', {
+                type: 'button', class: 'btn sm primary',
+                onclick: function () {
+                  sendWBtn.disabled = true;
+                  API.desk.sendWeekly({
+                    principal: activeTarget.username,
+                    note: noteIn.value.trim(),
+                    viewAll: Boolean(S.deskViewAll),
+                  }).then(function () {
+                    setOk(t('weeklySentOk'));
+                    sendWBtn.disabled = false;
+                  }).catch(function (err) {
+                    sendWBtn.disabled = false;
+                    setErr(errText(err.code));
+                  });
+                },
+              }, [icon('send'), h('span', { text: t('weeklySendBtn') })]);
+
+              tabBody.appendChild(lineArea);
+              tabBody.appendChild(h('div', { class: 'add-row' }, [noteIn, copyBtn, sendWBtn]));
+              void c;
+            }).catch(function () { clear(tabBody); tabBody.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
+            return;
+          }
+
+          if (S.deskTab === 'bookings') {
+            if (!sc.schedule) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
+            tabBody.appendChild(h('h4', { style: 'margin:0', text: t('bookingQueueTitle') }));
+            var bkList = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
+            tabBody.appendChild(bkList);
+
+            function handleApprove(req, anyway) {
+              API.calendar.decideBooking({ id: req.id, action: 'approve', anyway: Boolean(anyway) })
+                .then(function () { setOk(t('bookingApprovedMsg')); reload(); })
+                .catch(function (err) {
+                  if (err.code === 'SLOT_TAKEN' && !anyway && confirm(t('bookingSlotTakenOverride'))) {
+                    handleApprove(req, true);
+                    return;
+                  }
+                  setErr(errText(err.code));
+                });
+            }
+
+            API.calendar.bookingRequests({ for: activeTarget.username }).then(function (d) {
+              clear(bkList);
+              var reqs = d.requests || [];
+              if (!reqs.length) { bkList.appendChild(h('p', { class: 'muted-line', text: t('bookingQueueEmpty') })); return; }
+              reqs.forEach(function (req) {
+                var whoLabel = req.requester
+                  ? (req.requesterName || nameOf(req.requester))
+                  : ((req.guestName || t('bookingExternalGuest')) + (req.guestEmail ? ' (' + req.guestEmail + ')' : ''));
+                var card = h('div', { class: 'booking-queue-card' }, [
+                  h('div', { class: 'booking-queue-top' }, [
+                    h('div', { class: 'desk-item-main' }, [
+                      h('b', { text: req.title + ' · ' + whoLabel }),
+                      h('small', { text: whenWording(req.on, req.at, req.to || req.toTime) + (req.place ? ' · ' + req.place : '') }),
+                      (req.guestNote || req.note) ? h('small', { text: req.guestNote || req.note }) : null,
+                    ].filter(Boolean)),
+                    h('span', { class: 'chip', text: t('bookingStatus_' + req.status) }),
+                  ]),
+                ]);
+                if (req.status === 'pending') {
+                  card.appendChild(h('div', { class: 'booking-actions' }, [
+                    h('button', { type: 'button', class: 'btn sm primary', text: t('bookingApprove'), onclick: function () { handleApprove(req, false); } }),
+                    h('button', {
+                      type: 'button', class: 'btn sm', text: t('bookingReschedule'),
+                      onclick: function () { openRescheduleBookingModal(req, function () { setOk(t('bookingRescheduledMsg')); reload(); }); },
+                    }),
+                    h('button', {
+                      type: 'button', class: 'btn sm danger', text: t('bookingDecline'),
+                      onclick: function () {
+                        var why = prompt(t('bookingDeclinePrompt'), '');
+                        if (why === null) return;
+                        API.calendar.decideBooking({ id: req.id, action: 'decline', note: why })
+                          .then(function () { setOk(t('bookingDeclinedMsg')); reload(); })
+                          .catch(function (err) { setErr(errText(err.code)); });
+                      },
+                    }),
+                  ]));
+                } else if (req.decisionNote) {
+                  card.appendChild(h('small', { class: 'hint', text: req.decisionNote }));
+                }
+                bkList.appendChild(card);
+              });
+            }).catch(function () { clear(bkList); bkList.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
+          }
+        }
+
+        drawTabs();
+        drawTabContent(ov);
+      }).catch(function () {
+        clear(kpiBox); clear(tabBar); clear(tabBody);
+        tabBody.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
+      });
+    }).catch(function () {
+      clear(shell);
+      shell.appendChild(h('p', { class: 'muted-line', text: t('errOffline') }));
     });
   }
 })();

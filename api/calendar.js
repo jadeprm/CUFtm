@@ -7,9 +7,10 @@ import { canSeeMeeting } from '../lib/meeting.js';
 import { isSecretary } from '../lib/approval.js';
 import { accessSet } from '../lib/scope.js';
 import { currentUser } from '../lib/auth.js';
+import { actsForOrSelf, assistingForUser } from '../lib/assistants.js';
 import {
   handleSchedule, publicHost, publicSlots, bookAsGuest, cancelAsGuest, tellOwner,
-  officeHoursOf, nowLocal, addDays, GUEST_PURPOSE, GUEST_NAME_MAX,
+  ccScheduleAssistants, officeHoursOf, nowLocal, addDays, GUEST_PURPOSE, GUEST_NAME_MAX,
 } from '../lib/schedule.js';
 import { issueCode, checkCode, cleanEmail, EMAIL_SHAPE } from '../lib/signup.js';
 import { mailConfigured, sendMail } from '../lib/mail.js';
@@ -42,15 +43,16 @@ async function handler(request) {
    * committee. Everything it can answer is in lib/schedule.js, which also
    * explains what such a visitor is and is not allowed to know.
    */
-  if (url.searchParams.get('book')) return publicBooking(request, url, sql);
-  if (url.searchParams.get('unbook')) return publicCancel(request, url, sql);
+  const doAction = url.searchParams.get('do');
+  if (url.searchParams.get('book') || doAction === 'public-book') return publicBooking(request, url, sql);
+  if (url.searchParams.get('unbook') || doAction === 'public-cancel') return publicCancel(request, url, sql);
 
   /**
    * The personal schedule, office hours and Google link — signed-in, cookie
    * authenticated, and nothing to do with the token feed below. They share
    * this function because the Hobby plan's twelve are all spoken for.
    */
-  if (url.searchParams.get('do')) {
+  if (doAction) {
     const me = await currentUser(request, sql);
     if (!me) return json({ error: 'NOT_SIGNED_IN' }, 401);
     try {
@@ -62,6 +64,9 @@ async function handler(request) {
   }
 
   const token = String(url.searchParams.get('token') || '').trim();
+  const forParam = String(
+    url.searchParams.get('for') || url.searchParams.get('target') || url.searchParams.get('onBehalfOf') || '',
+  ).trim();
 
   /**
    * Four feeds rather than one.
@@ -75,24 +80,48 @@ async function handler(request) {
   const asked = url.searchParams.get('scope') || 'mine';
   const scope = SCOPES.includes(asked) ? asked : 'mine';
 
-  if (!token || token.length < 20) return json({ error: 'BAD_TOKEN' }, 401);
+  let owner;
+  if (!token && forParam) {
+    const me = await currentUser(request, sql);
+    if (!me) return json({ error: 'NOT_SIGNED_IN' }, 401);
+    if (!actsForOrSelf(me, forParam, 'schedule')) return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+    const [targetRow] = await sql`
+      SELECT * FROM users
+      WHERE username = ${forParam} AND active = true AND suspended = false`;
+    if (!targetRow) return json({ error: 'NO_SUCH_USER' }, 404);
+    owner = targetRow;
+  } else {
+    if (!token || token.length < 20) return json({ error: 'BAD_TOKEN' }, 401);
 
-  const [owner] = await sql`
-    SELECT * FROM users
-    WHERE calendar_token = ${token} AND active = true AND suspended = false`;
-  if (!owner) return json({ error: 'BAD_TOKEN' }, 401);
+    const [tokenOwner] = await sql`
+      SELECT * FROM users
+      WHERE calendar_token = ${token} AND active = true AND suspended = false`;
+    if (!tokenOwner) return json({ error: 'BAD_TOKEN' }, 401);
 
-  /**
-   * Noted, at most once an hour: somebody's calendar is subscribed. Awaited,
-   * because a serverless function may be frozen the moment it returns and an
-   * unawaited write would sometimes never happen — but a failure is ignored,
-   * since the feed is what Google is waiting for and matters more.
-   */
-  try {
-    await sql`UPDATE users SET calendar_seen_at = now()
-              WHERE username = ${owner.username}
-                AND (calendar_seen_at IS NULL OR calendar_seen_at < now() - interval '1 hour')`;
-  } catch (e) { /* the feed still goes out */ }
+    /**
+     * Noted, at most once an hour: somebody's calendar is subscribed. Awaited,
+     * because a serverless function may be frozen the moment it returns and an
+     * unawaited write would sometimes never happen — but a failure is ignored,
+     * since the feed is what Google is waiting for and matters more.
+     */
+    try {
+      await sql`UPDATE users SET calendar_seen_at = now()
+                WHERE username = ${tokenOwner.username}
+                  AND (calendar_seen_at IS NULL OR calendar_seen_at < now() - interval '1 hour')`;
+    } catch (e) { /* the feed still goes out */ }
+
+    if (forParam && forParam !== tokenOwner.username) {
+      tokenOwner.assisting = await assistingForUser(sql, tokenOwner.username);
+      if (!actsForOrSelf(tokenOwner, forParam, 'schedule')) return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+      const [targetRow] = await sql`
+        SELECT * FROM users
+        WHERE username = ${forParam} AND active = true AND suspended = false`;
+      if (!targetRow) return json({ error: 'NO_SUCH_USER' }, 404);
+      owner = targetRow;
+    } else {
+      owner = tokenOwner;
+    }
+  }
 
   owner.departments = (
     await sql`SELECT department FROM user_departments WHERE username = ${owner.username}`
@@ -220,7 +249,11 @@ const PUBLIC_DAYS = 21;
 const clean = (v, max = 200) => String(v ?? '').trim().slice(0, max);
 
 async function publicBooking(request, url, sql) {
-  const token = String(url.searchParams.get('book') || '');
+  const isPost = request.method === 'POST';
+  const body = isPost ? await request.json().catch(() => ({})) : {};
+  const token = String(
+    url.searchParams.get('book') || url.searchParams.get('token') || body.book || body.token || '',
+  );
   const host = await publicHost(sql, token);
   // One answer for "no such page" and "switched off", so a retired address
   // tells nobody whether it was ever real.
@@ -240,14 +273,14 @@ async function publicBooking(request, url, sql) {
       host: who, fromOn, toOn,
       windows: (await officeHoursOf(sql, host.username)).map((w) => ({ day: w.day, from: w.from, to: w.to, slot: w.slot, place: w.place })),
       slots: await publicSlots(sql, host.username, fromOn, toOn),
+      officeApproval: Boolean(host.office_approval),
       // Without mail configured there is no way to check an address, so the
       // page says so rather than taking bookings it cannot stand behind.
       canBook: mailConfigured(),
     });
   }
 
-  if (request.method !== 'POST') return json({ error: 'METHOD' }, 405);
-  const body = await request.json().catch(() => ({}));
+  if (!isPost) return json({ error: 'METHOD' }, 405);
   const email = cleanEmail(body.email);
   const name = clean(body.name, GUEST_NAME_MAX);
   if (!EMAIL_SHAPE.test(email)) return json({ error: 'BAD_EMAIL' }, 400);
@@ -255,14 +288,14 @@ async function publicBooking(request, url, sql) {
   if (!mailConfigured()) return json({ error: 'MAIL_NOT_CONFIGURED' }, 503);
 
   // ---- the code ----------------------------------------------------------
-  if (action === 'code') {
+  if (action === 'code' || (action === 'public-book' && body.action === 'code')) {
     const got = await issueCode(sql, { purpose: GUEST_PURPOSE, subject: `${token}:${email}`, email });
     if (!got.ok) return json({ error: got.error, wait: got.wait }, got.error === 'CODE_TOO_SOON' ? 429 : 400);
     return json({ ok: true });
   }
 
   // ---- the booking -------------------------------------------------------
-  if (action === 'confirm') {
+  if (action === 'confirm' || action === 'public-book') {
     const checked = await checkCode(sql, { purpose: GUEST_PURPOSE, subject: `${token}:${email}`, email, code: body.code });
     if (!checked.ok) return json({ error: checked.error }, 400);
 
@@ -275,8 +308,34 @@ async function publicBooking(request, url, sql) {
 
     // Advertised address first, else the one the visitor is standing on.
     const site = siteUrl() || url.origin;
-    const cancelUrl = `${site}/#/unbook/${made.guestToken}`;
     const when = `${made.slot.on} ${made.slot.at}–${made.slot.to}`;
+
+    if (made.pending) {
+      const cancelUrl = `${site}/#/unbook/${made.cancelToken}`;
+      await sendMail({
+        to: email,
+        subject: `ได้รับคำขอนัดหมายแล้ว ${when} / Booking request received`,
+        text:
+          `ระบบได้รับคำขอนัดหมายกับ ${who.name} เรียบร้อยแล้ว และกำลังรอการยืนยัน\n` +
+          `วันเวลา: ${when} น.\n` +
+          (made.slot.place ? `สถานที่: ${made.slot.place}\n` : '') +
+          (cancelUrl ? `\nถ้าต้องการยกเลิกคำขอ เปิดลิงก์นี้: ${cancelUrl}\n` : '') +
+          `\nYour booking request with ${who.name} has been received and is pending approval.\n${when}\n` +
+          (cancelUrl ? `To cancel, open: ${cancelUrl}\n` : ''),
+      });
+      return json({
+        ok: true,
+        pending: true,
+        status: 'pending',
+        request: made.request,
+        cancelToken: made.cancelToken,
+        slot: made.slot,
+        cancelUrl,
+        host: who,
+      }, 201);
+    }
+
+    const cancelUrl = `${site}/#/unbook/${made.guestToken}`;
     await sendMail({
       to: email,
       subject: `ยืนยันนัดหมาย ${when} / Appointment confirmed`,
@@ -288,8 +347,11 @@ async function publicBooking(request, url, sql) {
         `\nYour appointment with ${who.name} is confirmed.\n${when}\n` +
         (cancelUrl ? `To cancel, open: ${cancelUrl}\n` : ''),
     });
-    await tellOwner(sql, host.username, `นัดหมายใหม่ · ${when}`,
-      `${name} (${email}) จองเวลา Office hour ของคุณ` + (body.note ? ' — ' + clean(body.note, 200) : ''));
+    const noteSuffix = body.note ? ' — ' + clean(body.note, 200) : '';
+    const noticeTitle = `นัดหมายใหม่ · ${when}`;
+    const noticeBody = `${name} (${email}) จองเวลา Office hour ของคุณ${noteSuffix}`;
+    await tellOwner(sql, host.username, noticeTitle, noticeBody);
+    await ccScheduleAssistants(sql, host.username, '', { title: noticeTitle, body: noticeBody, url: '/#/schedule' });
 
     return json({ ok: true, slot: made.slot, cancelUrl, host: who }, 201);
   }
@@ -299,11 +361,15 @@ async function publicBooking(request, url, sql) {
 
 /** The link in the guest's confirmation email. */
 async function publicCancel(request, url, sql) {
-  const token = String(url.searchParams.get('unbook') || '');
   if (request.method !== 'POST') return json({ error: 'METHOD' }, 405);
+  let token = String(url.searchParams.get('unbook') || url.searchParams.get('token') || '');
+  if (!token) {
+    const body = await request.json().catch(() => ({}));
+    token = String(body.token || body.cancelToken || body.unbook || '');
+  }
   const done = await cancelAsGuest(sql, token);
   if (!done.ok) return json({ error: done.error }, 404);
-  return json({ ok: true, on: done.on, at: done.at });
+  return json({ ok: true, on: done.on, at: done.at, status: done.status || 'cancelled' });
 }
 
 export default withNode(handler);

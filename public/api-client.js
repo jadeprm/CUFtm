@@ -105,7 +105,7 @@
   /* ---------- domain service clients ------------------------------------- */
 
   var FairAPI = {
-    version: '2026-12-04a',
+    version: '2026-12-07a',
     url: resolveUrl,
     qs: qs,
     request: request,
@@ -125,7 +125,7 @@
 
     users: {
       list: function () { return request('/api/users'); },
-      updateMe: function (payload) { return request('/api/users?do=me', { method: 'PATCH', body: payload }); },
+      updateMe: function (payload, params) { return request('/api/users' + qs(Object.assign({ do: 'me' }, params || {})), { method: 'PATCH', body: payload }); },
       avatarUrl: function (username, version) {
         return resolveUrl('/api/users' + qs({ do: 'avatar', user: username, v: version }));
       },
@@ -133,17 +133,27 @@
       health: function () { return request('/api/users?do=health'); },
       notifyPrefs: function () { return request('/api/users?do=notify'); },
       saveNotifyPrefs: function (payload) { return request('/api/users?do=notify', { method: 'PATCH', body: payload }); },
+      setNotifyPref: function (payload) { return request('/api/users?do=notify', { method: 'POST', body: payload }); },
       tags: function () { return request('/api/users?do=tags'); },
       groups: function () { return request('/api/users?do=groups'); },
       registrations: function () { return request('/api/users?do=registrations'); },
       free: function (params) { return request('/api/users' + qs(Object.assign({ do: 'free' }, params))); },
+      setFree: function (payload, params) { return request('/api/users' + qs(Object.assign({ do: 'free' }, params || {})), { method: 'PUT', body: payload }); },
+      addBlock: function (payload, params) { return request('/api/users' + qs(Object.assign({ do: 'block' }, params || {})), { method: 'POST', body: payload }); },
+      removeBlock: function (id) { return request('/api/users' + qs({ do: 'block', id: id }), { method: 'DELETE' }); },
+      clashes: function (payload, params) { return request('/api/users' + qs(Object.assign({ do: 'clashes' }, params || {})), { method: 'POST', body: payload }); },
+      assistants: function (params) { return request('/api/users' + qs(Object.assign({ do: 'assistants' }, params || {}))); },
+      saveAssistant: function (payload) { return request('/api/users?do=assistants', { method: 'POST', body: payload }); },
+      removeAssistant: function (params) { return request('/api/users' + qs(Object.assign({ do: 'assistants' }, params || {})), { method: 'DELETE' }); },
     },
 
     tasks: {
-      list: function () { return request('/api/tasks'); },
+      list: function (params) { return request('/api/tasks' + qs(params || {})); },
       create: function (payload) { return request('/api/tasks', { method: 'POST', body: payload }); },
       update: function (payload) { return request('/api/tasks', { method: 'PATCH', body: payload }); },
       remove: function (id) { return request('/api/tasks' + qs({ id: id }), { method: 'DELETE' }); },
+      nudge: function (payload) { return request('/api/tasks?do=nudge', { method: 'POST', body: payload }); },
+      nudges: function (id) { return request('/api/tasks' + qs({ do: 'nudges', id: id })); },
     },
 
     spaces: {
@@ -161,28 +171,55 @@
     },
 
     meetings: {
-      list: function () { return request('/api/events?do=meetings'); },
+      list: function (params) { return request('/api/events' + qs(Object.assign({ do: 'meetings' }, params || {}))); },
       create: function (payload) { return request('/api/events?do=meeting', { method: 'POST', body: payload }); },
       update: function (payload) { return request('/api/events?do=meeting', { method: 'PATCH', body: payload }); },
-      reply: function (payload) { return request('/api/events?do=reply', { method: 'POST', body: payload }); },
+      reply: function (payload, params) { return request('/api/events' + qs(Object.assign({ do: 'reply' }, params || {})), { method: 'POST', body: payload }); },
+      getChairNote: function (id, principal) { return request('/api/events' + qs({ do: 'mtgnote', id: id, principal: principal })); },
+      saveChairNote: function (payload) { return request('/api/events?do=mtgnote', { method: 'PUT', body: payload }); },
+      actionItems: function (id, principal) { return request('/api/events' + qs({ do: 'mtgaction', id: id, principal: principal })); },
+      saveActionItem: function (method, payload) {
+        var m = (method || 'POST').toUpperCase();
+        if (m === 'DELETE') {
+          var id = payload && typeof payload === 'object' ? payload.id : payload;
+          return request('/api/events' + qs({ do: 'mtgaction', id: id }), { method: 'DELETE' });
+        }
+        return request('/api/events?do=mtgaction', { method: m, body: payload });
+      },
+      convertActionItem: function (payload) { return request('/api/events?do=mtgaction-convert', { method: 'POST', body: payload }); },
     },
 
     calendar: {
-      schedule: function (from, to) { return request('/api/calendar' + qs({ do: 'schedule', from: from, to: to })); },
-      office: function () { return request('/api/calendar?do=office'); },
-      saveOffice: function (payload) { return request('/api/calendar?do=office', { method: 'PUT', body: payload }); },
-      officePublic: function (payload) { return request('/api/calendar?do=office-public', { method: 'POST', body: payload }); },
-      google: function () { return request('/api/calendar?do=google'); },
+      get: function (params) { return request('/api/calendar' + qs(params || {})); },
+      schedule: function (from, to, opts) { return request('/api/calendar' + qs(Object.assign({ do: 'schedule', from: from, to: to }, opts || {}))); },
+      office: function (params) { return request('/api/calendar' + qs(Object.assign({ do: 'office' }, params || {}))); },
+      officeHours: function (params) { return request('/api/calendar' + qs(Object.assign({ do: 'office-hours' }, params || {}))); },
+      saveOffice: function (payload, params) { return request('/api/calendar' + qs(Object.assign({ do: 'office' }, params || {})), { method: 'PUT', body: payload }); },
+      officePublic: function (payload, params) { return request('/api/calendar' + qs(Object.assign({ do: 'office-public' }, params || {})), { method: 'POST', body: payload }); },
+      hosts: function () { return request('/api/calendar?do=hosts'); },
+      officeSlots: function (params) { return request('/api/calendar' + qs(Object.assign({ do: 'slots' }, params || {}))); },
+      findTimes: function (payload, params) { return request('/api/calendar' + qs(Object.assign({ do: 'find-times' }, params || {})), { method: 'POST', body: payload }); },
+      book: function (payload) { return request('/api/calendar?do=book', { method: 'POST', body: payload }); },
+      createAppt: function (payload, params) { return request('/api/calendar' + qs(Object.assign({ do: 'appt' }, params || {})), { method: 'POST', body: payload }); },
+      editAppt: function (payload) { return request('/api/calendar?do=appt', { method: 'PATCH', body: payload }); },
+      deleteAppt: function (id) { return request('/api/calendar' + qs({ do: 'appt', id: id }), { method: 'DELETE' }); },
+      bookingRequests: function (params) { return request('/api/calendar' + qs(Object.assign({ do: 'booking-requests' }, params || {}))); },
+      decideBooking: function (payload) { return request('/api/calendar?do=booking-decide', { method: 'POST', body: payload }); },
+      google: function (params) { return request('/api/calendar' + qs(Object.assign({ do: 'google' }, params || {}))); },
       syncGoogle: function () { return request('/api/calendar?do=google-sync', { method: 'POST' }); },
       syncGoogleTasks: function () { return request('/api/calendar?do=google-tasks-sync', { method: 'POST' }); },
       bookingPage: function (token) { return request('/api/calendar' + qs({ book: token })); },
+      publicCode: function (token, payload) { return request('/api/calendar' + qs({ book: token, do: 'code' }), { method: 'POST', body: payload }); },
+      publicBook: function (token, payload) { return request('/api/calendar' + qs({ book: token, do: 'confirm' }), { method: 'POST', body: payload }); },
+      publicCancel: function (token) { return request('/api/calendar' + qs({ unbook: token }), { method: 'POST' }); },
     },
 
     documents: {
-      list: function () { return request('/api/documents'); },
+      list: function (params) { return request('/api/documents' + qs(params || {})); },
       get: function (id) { return request('/api/documents' + qs({ id: id })); },
       propose: function (payload) { return request('/api/documents?do=propose', { method: 'POST', body: payload }); },
       create: function (payload) { return request('/api/documents?do=create', { method: 'POST', body: payload }); },
+      precheck: function (payload) { return request('/api/documents?do=precheck', { method: 'POST', body: payload }); },
       uploadPdfPart: function (payload) { return request('/api/documents?do=pdf-part', { method: 'POST', body: payload }); },
       extView: function (token) { return request('/api/documents' + qs({ do: 'ext-view', token: token })); },
       extFileBytes: function (token) { return fetchBytes('/api/documents' + qs({ do: 'ext-file', token: token })); },
@@ -198,6 +235,18 @@
       fetchFileBytes: function (id, kind) {
         return fetchBytes('/api/documents' + qs({ id: id, file: kind }));
       },
+    },
+
+    desk: {
+      targets: function () { return request('/api/notifications?do=desk-targets'); },
+      overview: function (principal, opts) { return request('/api/notifications' + qs(Object.assign({ do: 'desk-overview', for: principal }, opts || {}))); },
+      briefs: function (params) { return request('/api/notifications' + qs(Object.assign({ do: 'desk-briefs' }, params || {}))); },
+      submitBrief: function (payload) { return request('/api/notifications?do=desk-brief', { method: 'POST', body: payload }); },
+      updateBrief: function (payload) { return request('/api/notifications?do=desk-brief', { method: 'PATCH', body: payload }); },
+      decideBrief: function (payload) { return request('/api/notifications?do=desk-decide', { method: 'POST', body: payload }); },
+      briefToTask: function (payload) { return request('/api/notifications?do=desk-brief-to-task', { method: 'POST', body: payload }); },
+      weekly: function (principal, opts) { return request('/api/notifications' + qs(Object.assign({ do: 'desk-weekly', for: principal }, opts || {}))); },
+      sendWeekly: function (payload) { return request('/api/notifications?do=desk-weekly-send', { method: 'POST', body: payload }); },
     },
 
     notifications: {

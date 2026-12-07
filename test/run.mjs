@@ -10424,6 +10424,581 @@ void sealedHere;
 r = await call(notifApi, '/api/notifications?do=mail-setup&dept=content', { method: 'DELETE', as: 'content' });
 ok('the unit head can disconnect it', r.status === 200 && (await sql`SELECT 1 FROM mail_accounts`).length === 0);
 
+// ===========================================================================
+head('121. Personal assistants CRUD and pure helper safety');
+
+{
+  const {
+    canAssistPrincipal, actsForOrSelf, assistingPrincipals, principalDeptsOf,
+  } = await import('../lib/assistants.js');
+
+  ok('pure helpers tolerate user without .assisting',
+    canAssistPrincipal({ username: 'Nobody' }, 'Jade_Pres', 'schedule') === false
+    && actsForOrSelf({ username: 'Nobody' }, 'Jade_Pres', 'schedule') === false
+    && actsForOrSelf({ username: 'Nobody' }, 'Nobody', 'schedule') === true
+    && assistingPrincipals({ username: 'Nobody' }).length === 0
+    && principalDeptsOf({ username: 'Nobody' }).length === 0
+    && canAssistPrincipal(null, 'Jade_Pres', 'schedule') === false);
+}
+
+await sql`DELETE FROM user_assistants WHERE principal = 'Jade_Pres'`;
+await sql`UPDATE users SET active = TRUE, suspended = FALSE WHERE username IN ('Jade_Pres', 'Ploy_StaffCon', 'Fah_StaffCon', 'Ikkew_HeadOper1', 'Kungking_HeadCon', 'Sunday_Sec', 'Kaew_VP')`;
+
+const execScopes = {
+  schedule: true, tasks: true, meetings: true, documents: true,
+  briefs: true, mail: true, viewAll: true, seeGoogleTitles: false, notify: true,
+};
+
+r = await call(usersApi, '/api/users?do=assistants', {
+  method: 'POST', as: 'admin',
+  body: { assistant: 'Jade_Pres', scopes: execScopes },
+});
+ok('cannot appoint self as assistant', r.status === 400 && r.data.error === 'SELF_ASSISTANT', JSON.stringify(r.data));
+
+r = await call(usersApi, '/api/users?do=assistants', {
+  method: 'POST', as: 'oper',
+  body: { principal: 'Jade_Pres', assistant: 'Fah_StaffCon', scopes: execScopes },
+});
+ok('unrelated user cannot assign assistants for principal', r.status === 403, String(r.status));
+
+r = await call(usersApi, '/api/users?do=assistants', {
+  method: 'POST', as: 'admin',
+  body: { assistant: 'Ploy_StaffCon', roleLabel: 'เลขาประธานโครงการ', scopes: execScopes, note: 'หลัก' },
+});
+ok('principal can appoint personal assistant with scoped permissions',
+  r.status === 200 && r.data.ok && (r.data.assistants || []).some((a) => a.assistant === 'Ploy_StaffCon'),
+  JSON.stringify(r.data));
+
+r = await call(usersApi, '/api/users?do=assistants', {
+  method: 'PATCH', as: 'admin',
+  body: { assistant: 'Ploy_StaffCon', roleLabel: 'เลขาประธาน (อัปเดต)', scopes: execScopes, note: 'อัปเดตแล้ว' },
+});
+ok('principal can PATCH assistant role/note',
+  r.status === 200 && r.data.assistants?.find((a) => a.assistant === 'Ploy_StaffCon')?.note === 'อัปเดตแล้ว');
+
+r = await call(authApi, '/api/auth', { as: 'member' });
+ok('/api/auth includes active assisting principals for the assistant',
+  r.status === 200 && (r.data.user?.assisting || []).some((a) => a.principal === 'Jade_Pres' && a.scopes?.tasks));
+
+r = await call(usersApi, '/api/users?do=assistants&principal=Jade_Pres&assistant=Ploy_StaffCon', {
+  method: 'DELETE', as: 'admin',
+});
+ok('principal can remove assistant', r.status === 200 && (await sql`SELECT 1 FROM user_assistants WHERE principal = 'Jade_Pres' AND assistant = 'Ploy_StaffCon'`).length === 0);
+
+// Re-assign Ploy_StaffCon as Jade_Pres assistant for sections 122–128
+await call(usersApi, '/api/users?do=assistants', {
+  method: 'POST', as: 'admin',
+  body: { assistant: 'Ploy_StaffCon', roleLabel: 'เลขาประธานโครงการ', scopes: execScopes },
+});
+
+// ===========================================================================
+head('122. Schedule act-as, edit appt, booking approval gate, and seeGoogleTitles');
+
+const addDaysIsoTest = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const schedDayTest = addDaysIsoTest(todayIsoForTest(), 3);
+const weekdayNameTest = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(`${schedDayTest}T12:00:00Z`).getUTCDay()];
+
+// Link Jade_Pres to stubbed Google Calendar
+process.env.GOOGLE_OAUTH_CLIENT_ID = process.env.GOOGLE_OAUTH_CLIENT_ID || 'test-client.apps.googleusercontent.com';
+process.env.GOOGLE_OAUTH_CLIENT_SECRET = process.env.GOOGLE_OAUTH_CLIENT_SECRET || 'test-secret';
+{
+  const gStart = await authApi(makeRequest('/api/auth?do=google-start', { as: 'admin' }));
+  const gStateJade = new URL(gStart.headers.get('location'), 'https://app.test').searchParams.get('state');
+  await authApi(makeRequest(`/api/auth?do=google-callback&code=JadeCal&state=${gStateJade}`, { as: 'admin' }));
+  googleCals.set('JadeCal', new Map([
+    ['jg1', {
+      id: 'jg1', summary: 'ดีลลับผู้บริหาร',
+      start: { dateTime: `${schedDayTest}T08:00:00+07:00` },
+      end: { dateTime: `${schedDayTest}T09:00:00+07:00` },
+    }],
+  ]));
+}
+
+r = await call(calApi, `/api/calendar?do=schedule&for=Jade_Pres&from=${schedDayTest}&to=${schedDayTest}`, { as: 'member' });
+ok('assistant with seeGoogleTitles=false gets masked Google event titles',
+  r.status === 200
+  && r.data.google.some((g) => g.title === 'ไม่ว่าง (Google Calendar)')
+  && !JSON.stringify(r.data).includes('ดีลลับผู้บริหาร'),
+  JSON.stringify(r.data.google));
+
+await call(usersApi, '/api/users?do=assistants', {
+  method: 'PATCH', as: 'admin',
+  body: { assistant: 'Ploy_StaffCon', scopes: { ...execScopes, seeGoogleTitles: true } },
+});
+r = await call(calApi, `/api/calendar?do=schedule&for=Jade_Pres&from=${schedDayTest}&to=${schedDayTest}`, { as: 'member' });
+ok('assistant with seeGoogleTitles=true sees real Google event title',
+  r.status === 200 && r.data.google.some((g) => g.title === 'ดีลลับผู้บริหาร'));
+await call(usersApi, '/api/users?do=assistants', {
+  method: 'PATCH', as: 'admin',
+  body: { assistant: 'Ploy_StaffCon', scopes: execScopes },
+});
+
+r = await call(calApi, `/api/calendar?do=schedule&for=Jade_Pres&from=${schedDayTest}&to=${schedDayTest}`, { as: 'oper' });
+ok('non-assistant is refused on ?do=schedule&for=Jade_Pres', r.status === 403 && r.data.error === 'FORBIDDEN_ACT_AS');
+
+r = await call(calApi, '/api/calendar?do=appt&for=Jade_Pres', {
+  method: 'POST', as: 'member',
+  body: { kind: 'personal', title: 'พบรองอธิการ', on: schedDayTest, at: '15:00', to: '16:00', place: 'อาคารจามจุรี' },
+});
+const createdApptId = r.data.id;
+ok('assistant creates appointment on principal calendar', r.status === 201 && r.data.owner === 'Jade_Pres' && createdApptId);
+
+r = await call(calApi, '/api/calendar?do=appt', {
+  method: 'PATCH', as: 'member',
+  body: { id: createdApptId, title: 'พบรองอธิการ (อัปเดต)', on: schedDayTest, at: '15:30', to: '16:30', place: 'ห้องประชุม 1' },
+});
+ok('assistant edits appointment on principal calendar',
+  r.status === 200 && r.data.appointment?.title === 'พบรองอธิการ (อัปเดต)');
+
+r = await call(usersApi, '/api/users?do=me', { method: 'PATCH', as: 'admin', body: { officeApproval: true } });
+ok('principal can enable officeApproval gate', r.status === 200 && r.data.user?.officeApproval === true);
+
+r = await call(calApi, '/api/calendar?do=office&for=Jade_Pres', {
+  method: 'PUT', as: 'member',
+  body: { windows: [{ day: weekdayNameTest, from: '10:00', to: '12:00', slot: 30, place: 'สนง.โครงการ' }] },
+});
+ok('assistant sets principal office hours', r.status === 200);
+
+r = await call(calApi, '/api/calendar?do=book', {
+  method: 'POST', as: 'oper',
+  body: { host: 'Jade_Pres', on: schedDayTest, at: '10:00', note: 'ขอนัดปรึกษางบฝ่ายอำนวยการ' },
+});
+ok('booking against officeApproval=true host creates pending request instead of confirmed appt',
+  r.status === 201 && r.data.pending === true && r.data.request?.id, JSON.stringify(r.data));
+const reqApproveId = r.data.request?.id;
+
+r = await call(calApi, '/api/calendar?do=booking-requests&for=Jade_Pres', { as: 'member' });
+ok('assistant sees pending booking request in queue',
+  r.status === 200 && (r.data.requests || []).some((x) => x.id === reqApproveId && x.status === 'pending'));
+
+r = await call(calApi, '/api/calendar?do=booking-decide', {
+  method: 'POST', as: 'member',
+  body: { id: reqApproveId, action: 'approve', note: 'เรียนเชิญตามเวลา' },
+});
+ok('assistant approves pending booking request creating calendar appointment',
+  r.status === 200 && r.data.request?.status === 'approved' && Boolean(r.data.appointmentId), JSON.stringify(r.data));
+
+r = await call(calApi, '/api/calendar?do=book', {
+  method: 'POST', as: 'oper',
+  body: { host: 'Jade_Pres', on: schedDayTest, at: '10:30', note: 'ขอเพิ่มวาระ' },
+});
+const reqDeclineId = r.data.request?.id;
+r = await call(calApi, '/api/calendar?do=booking-decide', {
+  method: 'POST', as: 'member',
+  body: { id: reqDeclineId, action: 'decline', note: 'ติดภารกิจด่วน' },
+});
+ok('assistant declines pending booking request',
+  r.status === 200 && r.data.request?.status === 'declined');
+
+r = await call(calApi, '/api/calendar?do=book', {
+  method: 'POST', as: 'oper',
+  body: { host: 'Jade_Pres', on: schedDayTest, at: '11:00', note: 'ขอปรึกษาเวลา 11:00' },
+});
+const reqReschedId = r.data.request?.id;
+r = await call(calApi, '/api/calendar?do=booking-decide', {
+  method: 'POST', as: 'member',
+  body: { id: reqReschedId, action: 'reschedule', on: schedDayTest, at: '11:30', to: '12:00', place: 'ออนไลน์' },
+});
+ok('assistant reschedules and approves booking request',
+  r.status === 200 && r.data.request?.status === 'approved' && r.data.request?.at === '11:30');
+
+// ===========================================================================
+head('123. Tasks onBehalfOf, viewAll, delete boundary, and 4h nudge cooldown');
+
+r = await call(tasksApi, '/api/tasks', {
+  method: 'POST', as: 'member',
+  body: {
+    title: 'ติดตามสรุปบูธฝ่ายเนื้อหา',
+    onBehalfOf: 'Jade_Pres',
+    assignees: ['Kungking_HeadCon'],
+    dueDate: schedDayTest,
+  },
+});
+const behalfTaskId = r.data.task?.id;
+ok('assistant creates task on behalf of principal',
+  r.status === 201 && r.data.task?.onBehalfOf === 'Jade_Pres', JSON.stringify(r.data));
+
+r = await call(tasksApi, '/api/tasks', {
+  method: 'POST', as: 'admin',
+  body: { title: 'งานส่วนตัวประธานห้ามเลศาลบ', assignees: ['Jade_Pres'] },
+});
+const jadeTaskId = r.data.task?.id;
+r = await call(tasksApi, `/api/tasks?id=${jadeTaskId}`, { method: 'DELETE', as: 'member' });
+ok('assistant CANNOT delete principal’s own task', r.status === 403, String(r.status));
+
+r = await call(tasksApi, '/api/tasks?for=Jade_Pres&viewAll=1', { as: 'member' });
+ok('assistant with viewAll scope can list all tasks via ?for=&viewAll=1',
+  r.status === 200 && Array.isArray(r.data.tasks));
+
+r = await call(tasksApi, '/api/tasks?for=Jade_Pres&viewAll=1', { as: 'oper' });
+ok('non-assistant gets 403 FORBIDDEN_ACT_AS on viewAll', r.status === 403 && r.data.error === 'FORBIDDEN_ACT_AS');
+
+r = await call(tasksApi, '/api/tasks?do=nudge', {
+  method: 'POST', as: 'member',
+  body: { id: behalfTaskId, message: 'รบกวนอัปเดตความคืบหน้าค่ะ', onBehalfOf: 'Jade_Pres' },
+});
+ok('assistant sends first task nudge', r.status === 200 && r.data.ok === true, JSON.stringify(r.data));
+
+r = await call(tasksApi, '/api/tasks?do=nudge', {
+  method: 'POST', as: 'member',
+  body: { id: behalfTaskId, message: 'ทวงซ้ำทันที', onBehalfOf: 'Jade_Pres' },
+});
+ok('second immediate nudge is blocked by 4h cooldown',
+  r.status === 429 && r.data.error === 'NUDGE_COOLDOWN' && r.data.secondsRemaining > 0, JSON.stringify(r.data));
+
+r = await call(tasksApi, `/api/tasks?do=nudges&id=${behalfTaskId}`, { as: 'member' });
+ok('nudge history returns entries and onCooldown flag',
+  r.status === 200 && r.data.onCooldown === true && (r.data.nudges || []).length === 1);
+
+// ===========================================================================
+head('124. Meetings onBehalfOf, delegated RSVP, private chair notes, and action items');
+
+const mtgFutureDate = addDaysIsoTest(todayIsoForTest(), 5);
+r = await call(eventsApi, '/api/events?do=meeting', {
+  method: 'POST', as: 'member',
+  body: {
+    title: 'ประชุมคณะกรรมการบริหาร (นัดโดยเลขา)',
+    onBehalfOf: 'Jade_Pres',
+    meetsOn: mtgFutureDate,
+    meetsAt: '14:00',
+    endsAt: '15:30',
+    place: 'ห้องประชุมใหญ่',
+    people: ['Jade_Pres', 'Kungking_HeadCon', 'Sunday_Sec', 'Kaew_VP'],
+    template: 'standard',
+  },
+});
+const execMtgId = r.data.id;
+ok('assistant creates meeting on behalf of principal',
+  r.status === 201 && r.data.onBehalfOf === 'Jade_Pres' && Boolean(execMtgId), JSON.stringify(r.data));
+
+r = await call(eventsApi, '/api/events?do=reply', {
+  method: 'POST', as: 'member',
+  body: { kind: 'meeting', id: execMtgId, reply: 'accepted', onBehalfOf: 'Jade_Pres' },
+});
+const [delegReplyRow] = await sql`
+  SELECT reply, replied_by FROM meeting_people
+  WHERE meeting_id = ${execMtgId} AND username = 'Jade_Pres'`;
+ok('assistant RSVPs on behalf of principal recording repliedBy',
+  r.status === 200 && delegReplyRow?.reply === 'accepted' && delegReplyRow?.replied_by === 'Ploy_StaffCon',
+  JSON.stringify(delegReplyRow));
+
+r = await call(eventsApi, '/api/events?do=mtgnote', {
+  method: 'PUT', as: 'member',
+  body: { meetingId: execMtgId, principal: 'Jade_Pres', prepNote: 'ลับเฉพาะประธาน: ระวังงบเวที', summaryNote: 'มติเบื้องต้น' },
+});
+ok('assistant can save private chair prep/summary notes for principal',
+  r.status === 200 && r.data.note?.prepNote === 'ลับเฉพาะประธาน: ระวังงบเวที');
+
+await call(authApi, '/api/auth?do=login', {
+  method: 'POST', body: { username: 'Gorn_VP', password: 'coadminPw2' }, remember: 'coadminExec',
+});
+for (const [label, persona] of [
+  ['central secretariat (Sunday_Sec)', 'sunday'],
+  ['co-admin (Gorn_VP)', 'coadminExec'],
+  ['attendee/editor (Kungking_HeadCon)', 'content'],
+]) {
+  r = await call(eventsApi, `/api/events?do=mtgnote&id=${execMtgId}&principal=Jade_Pres`, { as: persona });
+  ok(`private chair note is 403 FORBIDDEN_CHAIR_NOTE for ${label}`,
+    r.status === 403 && r.data.error === 'FORBIDDEN_CHAIR_NOTE', `${persona}: ${r.status}`);
+}
+
+r = await call(eventsApi, `/api/events?do=mtgnote&id=${execMtgId}&principal=Jade_Pres`, { as: 'admin' });
+ok('principal reads own private chair note', r.status === 200 && r.data.note?.prepNote === 'ลับเฉพาะประธาน: ระวังงบเวที');
+
+r = await call(eventsApi, '/api/events?do=mtgaction', {
+  method: 'POST', as: 'member',
+  body: { meetingId: execMtgId, principal: 'Jade_Pres', title: 'ส่งแผนงบเวทีปรับปรุง', owner: 'Kungking_HeadCon', due: mtgFutureDate },
+});
+const actionItemId = r.data.item?.id;
+ok('assistant adds meeting action item', r.status === 201 && Boolean(actionItemId));
+
+r = await call(eventsApi, '/api/events?do=mtgaction-convert', {
+  method: 'POST', as: 'member',
+  body: { id: actionItemId },
+});
+ok('assistant converts action item into a task', r.status === 200 && Boolean(r.data.task?.id));
+
+r = await call(eventsApi, '/api/events?do=mtgaction-convert', {
+  method: 'POST', as: 'member',
+  body: { id: actionItemId },
+});
+ok('converting the same action item twice returns 409 ALREADY_CONVERTED',
+  r.status === 409 && r.data.error === 'ALREADY_CONVERTED');
+
+// ===========================================================================
+head('125. Documents onBehalfOf, precheck, and assistant signing prohibition');
+
+const docChainBehalf = (await call(docsApi, '/api/documents?do=propose', {
+  method: 'POST', as: 'member', body: { department: 'content', onBehalfOf: 'Jade_Pres' },
+})).data.steps;
+const docStepsBehalf = docChainBehalf.map((s) => ({
+  role: s.role, username: s.username, signs: s.signs,
+  marks: s.signs ? [{ page: 1, x: 0.6, y: 0.75, w: 0.25, h: 0.07 }] : [],
+}));
+r = await call(docsApi, '/api/documents?do=create', {
+  method: 'POST', as: 'member',
+  body: {
+    recipientEmail: 'office@example.ac.th',
+    title: 'หนังสืออนุมัติในนามประธาน',
+    recipient: 'สำนักกิจการนิสิต',
+    priority: 'high',
+    pdf: await makePdf(1),
+    department: 'content',
+    onBehalfOf: 'Jade_Pres',
+    steps: docStepsBehalf,
+  },
+});
+const execDocId = r.data.id;
+ok('assistant creates document onBehalfOf principal', r.status === 201 && Boolean(execDocId));
+
+// Advance secretaryCheck step so Jade_Pres is current active signer
+await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'sunday', body: { id: execDocId } });
+
+r = await call(docsApi, '/api/documents?do=precheck', {
+  method: 'POST', as: 'member',
+  body: { id: execDocId, note: 'ตรวจทานเอกสารครบถ้วนค่ะ' },
+});
+ok('assistant prechecks document without signing',
+  r.status === 200 && r.data.precheckedBy === 'Ploy_StaffCon' && r.data.precheckNote === 'ตรวจทานเอกสารครบถ้วนค่ะ',
+  JSON.stringify(r.data));
+
+r = await call(docsApi, '/api/documents?do=approve', {
+  method: 'POST', as: 'member',
+  body: { id: execDocId },
+});
+ok('assistant CANNOT approve/sign document waiting on principal',
+  r.status === 403 && r.data.error === 'NOT_YOUR_TURN', JSON.stringify(r.data));
+
+// ===========================================================================
+head('126. Executive Desk: briefs triage, principal-only decision, brief-to-task, and weekly');
+
+r = await call(notifApi, '/api/notifications?do=desk-targets', { as: 'member' });
+ok('desk-targets lists assisted principal for assistant',
+  r.status === 200 && (r.data.targets || []).some((tg) => tg.username === 'Jade_Pres' && !tg.isSelf));
+
+// Regression: a secretary whose position contains "ประธาน" (e.g. เลขาประธานโครงการ)
+// must not get isSelf: true as targets[0] or pollute principals list.
+{
+  const [prevPloy] = await sql`SELECT position FROM users WHERE username = 'Ploy_StaffCon'`;
+  await sql`UPDATE users SET position = 'เลขาประธานโครงการ' WHERE username = 'Ploy_StaffCon'`;
+  try {
+    const secTargets = await call(notifApi, '/api/notifications?do=desk-targets', { as: 'member' });
+    const tList = secTargets.data?.targets || [];
+    const pList = secTargets.data?.principals || [];
+    ok('secretary position with ประธาน still lands on assisted principal first and is excluded from isSelf/principals',
+      secTargets.status === 200
+      && tList.length > 0
+      && tList[0].username === 'Jade_Pres'
+      && !tList[0].isSelf
+      && !tList.some((tg) => tg.username === 'Ploy_StaffCon' && tg.isSelf)
+      && !pList.some((p) => p.username === 'Ploy_StaffCon'),
+      JSON.stringify({ tList: tList.map((t) => ({ u: t.username, isSelf: t.isSelf })), inPrincipals: pList.some((p) => p.username === 'Ploy_StaffCon') }));
+  } finally {
+    await sql`UPDATE users SET position = ${prevPloy?.position ?? ''} WHERE username = 'Ploy_StaffCon'`;
+  }
+}
+
+r = await call(notifApi, '/api/notifications?do=desk-overview&for=Jade_Pres&viewAll=1', { as: 'member' });
+ok('desk-overview returns KPIs and scoped data for assistant',
+  r.status === 200 && r.data.kpis && typeof r.data.kpis.pendingApprovalsCount === 'number' && typeof r.data.kpis.overdueTasksCount === 'number');
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'POST', as: 'content',
+  body: {
+    principal: 'Jade_Pres',
+    dept: 'content',
+    title: 'ขออนุมัติรูปแบบเวทีหลัก',
+    summary: 'เทียบ 2 แนวทางเวทีกลางเพื่อพิจารณาเลือก',
+    urgency: 'urgent',
+    due: mtgFutureDate,
+    options: [
+      { id: 'opt1', label: 'เวทีแบบเปิด', pros: 'ประหยัดงบ', cons: 'เสี่ยงฝน' },
+      { id: 'opt2', label: 'เวทีมีหลังคา', pros: 'กันแดดฝน', cons: 'งบสูงกว่า' },
+    ],
+    recommendation: 'เวทีแบบเปิด',
+  },
+});
+const briefId = r.data.brief?.id;
+ok('staff submits Decision Brief to principal', r.status === 201 && r.data.brief?.status === 'triage');
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'PATCH', as: 'member',
+  body: { id: briefId, action: 'route_back', triageNote: 'รบกวนเพิ่มใบเสนอราคา' },
+});
+ok('assistant routes brief back for revision', r.status === 200 && r.data.brief?.status === 'routed_back');
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'PATCH', as: 'content',
+  body: { id: briefId, action: 'resubmit', summary: 'แนบใบเสนอราคาเรียบร้อยแล้ว' },
+});
+ok('submitter resubmits routed-back brief', r.status === 200 && r.data.brief?.status === 'triage');
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'PATCH', as: 'member',
+  body: { id: briefId, action: 'ready' },
+});
+ok('assistant marks brief ready for principal decision', r.status === 200 && r.data.brief?.status === 'ready');
+
+r = await call(notifApi, '/api/notifications?do=desk-decide', {
+  method: 'POST', as: 'member',
+  body: { id: briefId, chosenOption: 'opt1', decisionNote: 'ลองตัดสินใจแทน' },
+});
+ok('assistant is REFUSED 403 ONLY_PRINCIPAL_CAN_DECIDE on desk-decide',
+  r.status === 403 && r.data.error === 'ONLY_PRINCIPAL_CAN_DECIDE');
+const [briefStillReady] = await sql`SELECT status FROM decision_briefs WHERE id = ${briefId}`;
+ok('...and brief status remains ready in DB', briefStillReady?.status === 'ready');
+
+r = await call(notifApi, '/api/notifications?do=desk-decide', {
+  method: 'POST', as: 'admin',
+  body: { id: briefId, chosenOption: 'opt2', decisionNote: 'เลือกแบบมีหลังคาเพื่อความปลอดภัย' },
+});
+ok('principal records final brief decision', r.status === 200 && r.data.brief?.status === 'decided' && r.data.brief?.chosenOption === 'opt2');
+
+r = await call(notifApi, '/api/notifications?do=desk-decide', {
+  method: 'POST', as: 'admin',
+  body: { id: briefId, chosenOption: 'opt1' },
+});
+ok('deciding an already-decided brief returns 409 ALREADY_DECIDED', r.status === 409 && r.data.error === 'ALREADY_DECIDED');
+
+r = await call(notifApi, '/api/notifications?do=desk-brief-to-task', {
+  method: 'POST', as: 'member',
+  body: { id: briefId, assignee: 'Kungking_HeadCon', dept: 'content', due: mtgFutureDate },
+});
+ok('assistant creates follow-up task from decided brief', r.status === 200 && Boolean(r.data.task?.id));
+
+r = await call(notifApi, '/api/notifications?do=desk-weekly&for=Jade_Pres&viewAll=1', { as: 'member' });
+ok('assistant generates weekly executive summary and LINE text',
+  r.status === 200 && Array.isArray(r.data.summary?.byDepartment) && String(r.data.lineText || '').includes('สรุปผู้บริหารประจำสัปดาห์'));
+
+r = await call(notifApi, '/api/notifications?do=desk-weekly-send', {
+  method: 'POST', as: 'member',
+  body: { principal: 'Jade_Pres', viewAll: true, note: 'สรุปประจำสัปดาห์นี้ค่ะ' },
+});
+ok('assistant sends weekly executive summary notification to principal', r.status === 200 && r.data.ok === true);
+
+// ===========================================================================
+head('127. Cron reminders: appt-1h, post-meeting summary SLA, and idempotency');
+
+const soonApptId = `ap_cron_${Date.now()}`;
+const soonStart = new Date(Date.now() + 45 * 60 * 1000);
+const soonEnd = new Date(soonStart.getTime() + 3600 * 1000);
+await sql`
+  INSERT INTO appointments (id, owner, kind, title, place, starts_at, ends_at, created_by)
+  VALUES (${soonApptId}, 'Jade_Pres', 'personal', 'นัดหมายอีก 45 นาที (Cron)', 'ห้อง VIP',
+          ${soonStart.toISOString()}::timestamptz, ${soonEnd.toISOString()}::timestamptz, 'Jade_Pres')`;
+
+const slaMtgId = `m_sla_${Date.now()}`;
+const slaDateIso = addDaysIsoTest(todayIsoForTest(), -1);
+await sql`
+  INSERT INTO meetings (id, title, meets_on, meets_at, ends_at, place, status, created_by, on_behalf_of)
+  VALUES (${slaMtgId}, 'ประชุมเมื่อวานรอสรุป (SLA)', ${slaDateIso}::date, '09:00', '10:00', 'ห้องประชุม 2', 'held', 'Jade_Pres', 'Jade_Pres')`;
+await sql`INSERT INTO meeting_people (meeting_id, username, reply) VALUES (${slaMtgId}, 'Jade_Pres', 'accepted') ON CONFLICT DO NOTHING`;
+
+const cron1 = await call(cronApi, '/api/cron');
+ok('cron succeeds and preserves baseline keys plus new reminder stats',
+  cron1.status === 200 && cron1.data.ok === true
+  && 'remindersCreated' in cron1.data && 'meetingNotices' in cron1.data
+  && 'appointmentReminders' in cron1.data && 'summarySlaReminders' in cron1.data
+  && cron1.data.appointmentReminders >= 1 && cron1.data.summarySlaReminders >= 1,
+  JSON.stringify(cron1.data));
+
+const apptReminders1 = await sql`SELECT username FROM reminders_sent WHERE task_id = ${soonApptId} AND kind = 'appt-1h'`;
+ok('appt-1h fires for principal and schedule-notified assistant',
+  apptReminders1.some((x) => x.username === 'Jade_Pres') && apptReminders1.some((x) => x.username === 'Ploy_StaffCon'),
+  JSON.stringify(apptReminders1));
+
+const slaReminders1 = await sql`SELECT username FROM reminders_sent WHERE task_id = ${slaMtgId} AND kind = 'summary-sla'`;
+ok('summary-sla fires for meeting held >18h ago without executive summary', slaReminders1.length >= 1);
+
+const notifCountBeforeCron2 = (await sql`SELECT count(*)::int AS n FROM notifications WHERE title LIKE '%45 นาที%' OR title LIKE '%รอสรุป (SLA)%'`)[0].n;
+const cron2 = await call(cronApi, '/api/cron');
+const notifCountAfterCron2 = (await sql`SELECT count(*)::int AS n FROM notifications WHERE title LIKE '%45 นาที%' OR title LIKE '%รอสรุป (SLA)%'`)[0].n;
+ok('second immediate cron run is idempotent with zero duplicate reminders',
+  cron2.status === 200 && notifCountAfterCron2 === notifCountBeforeCron2, `${notifCountBeforeCron2} -> ${notifCountAfterCron2}`);
+
+// ===========================================================================
+head('128. LINE bot executive commands, Flex zero-emoji policy, and principal-only postbacks');
+
+const { briefCard } = await import('../lib/linecards.js');
+await sql`DELETE FROM line_links WHERE username IN ('Jade_Pres', 'Ploy_StaffCon') OR line_user_id IN ('U_JADE_EXEC', 'U_PLOY_EXEC')`;
+await sql`
+  INSERT INTO line_links (line_user_id, username, display_name)
+  VALUES ('U_JADE_EXEC', 'Jade_Pres', 'Jade'), ('U_PLOY_EXEC', 'Ploy_StaffCon', 'Ploy')`;
+
+const readyBriefRes = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'POST', as: 'content',
+  body: {
+    principal: 'Jade_Pres',
+    dept: 'content',
+    title: 'ขออนุมัติเลือกผู้รับเหมาแสงสีเสียง',
+    summary: 'เทียบ 2 เจ้า พร้อมราคาและเงื่อนไข',
+    urgency: 'high',
+    options: [
+      { id: 'opt1', label: 'บริษัท A', pros: 'ราคาประหยัด', cons: 'คิวยาว' },
+      { id: 'opt2', label: 'บริษัท B', pros: 'งานเร็ว', cons: 'ราคาสูงกว่า' },
+    ],
+  },
+});
+const briefLineId = readyBriefRes.data.brief?.id;
+await call(notifApi, '/api/notifications?do=desk-brief', { method: 'PATCH', as: 'member', body: { id: briefLineId, action: 'ready' } });
+
+const emojiReTest = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+const briefBubblePrincipal = briefCard({ ...readyBriefRes.data.brief, status: 'ready' }, { isPrincipal: true });
+const briefBubbleNonPrincipal = briefCard({ ...readyBriefRes.data.brief, status: 'ready' }, { isPrincipal: false });
+ok('briefCard offers brief:decide buttons to principal, hides them for non-principal, and uses zero emoji',
+  JSON.stringify(briefBubblePrincipal).includes('brief:decide:')
+  && !JSON.stringify(briefBubbleNonPrincipal).includes('brief:decide:')
+  && !emojiReTest.test(JSON.stringify(briefBubblePrincipal)),
+  JSON.stringify(briefBubbleNonPrincipal).slice(0, 120));
+
+lineSent.length = 0;
+for (const [cmdText, expectSub] of [
+  ['โต๊ะประธาน', 'โต๊ะประธาน'],
+  ['ตารางประธาน', 'ตารางประธาน'],
+  ['รอตัดสินใจ', 'ขออนุมัติเลือกผู้รับเหมาแสงสีเสียง'],
+]) {
+  await lineApi(lineHook(sayToBot('U_PLOY_EXEC', cmdText)));
+  const lastMsg = lineSent.filter((m) => m.kind === 'reply').slice(-1)[0];
+  const replyTxt = lastMsg?.text || '';
+  const flexJson = JSON.stringify(lastMsg?.flex || []);
+  ok(`LINE command "${cmdText}" returns expected Flex card with zero emoji and no decide button for assistant`,
+    replyTxt.includes(expectSub)
+    && !emojiReTest.test(flexJson)
+    && !flexJson.includes('brief:decide:'),
+    replyTxt.slice(0, 120));
+}
+
+// Strict postback guard: assistant sends brief:decide postback -> polite refusal, zero DB change
+lineSent.length = 0;
+await lineApi(lineHook([{
+  type: 'postback',
+  replyToken: 'rt_exec_block',
+  source: { type: 'user', userId: 'U_PLOY_EXEC' },
+  postback: { data: `brief:decide:${briefLineId}:opt1` },
+}]));
+const refuseReply = lastReply();
+const [briefAfterNonPrincipalPostback] = await sql`SELECT status, chosen_option FROM decision_briefs WHERE id = ${briefLineId}`;
+ok('crafted brief:decide postback by non-principal gets polite refusal ending in "ค่ะ" and leaves DB untouched',
+  refuseReply.includes('ค่ะ')
+  && briefAfterNonPrincipalPostback?.status === 'ready'
+  && !briefAfterNonPrincipalPostback?.chosen_option,
+  `reply="${refuseReply}" status=${briefAfterNonPrincipalPostback?.status}`);
+
+lineSent.length = 0;
+await lineApi(lineHook([{
+  type: 'postback',
+  replyToken: 'rt_exec_allow',
+  source: { type: 'user', userId: 'U_JADE_EXEC' },
+  postback: { data: `brief:decide:${briefLineId}:opt1` },
+}]));
+const acceptReply = lastReply();
+const [briefAfterPrincipalPostback] = await sql`SELECT status, chosen_option FROM decision_briefs WHERE id = ${briefLineId}`;
+ok('brief:decide postback by principal records decision in DB with polite confirmation',
+  acceptReply.includes('ค่ะ')
+  && briefAfterPrincipalPostback?.status === 'decided'
+  && briefAfterPrincipalPostback?.chosen_option === 'opt1',
+  `reply="${acceptReply}" chosen=${briefAfterPrincipalPostback?.chosen_option}`);
+
 setMailDriver(null);
 if (keepCron !== undefined) process.env.CRON_SECRET = keepCron;
 

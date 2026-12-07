@@ -7,6 +7,7 @@ import {
   newToken, sessionCookie, sessionExpiry,
   checkLoginRateLimit, recordFailedLogin, clearFailedLogins,
 } from '../lib/auth.js';
+import { assistingForUser, listAssistantsForPrincipal } from '../lib/assistants.js';
 import { emailEnforced, mailConfigured } from '../lib/mail.js';
 import {
   issueCode, checkCode, bindEmail, cleanEmail, EMAIL_SHAPE, startRegistration,
@@ -52,7 +53,17 @@ const publicUser = (u) => ({
   emailVerified: Boolean(u.email_verified_at),
   // True while the rule applies and they have not yet proved an address.
   emailRequired: emailEnforced() && !u.email_verified_at,
+  assisting: u.assisting || [],
+  assistants: u.assistants || [],
+  officeApproval: Boolean(u.office_approval || u.officeApproval),
 });
+
+async function hydrateUser(sql, u) {
+  u.departments = await departmentsOf(sql, u.username);
+  u.assisting = await assistingForUser(sql, u.username);
+  u.assistants = await listAssistantsForPrincipal(sql, u.username);
+  return u;
+}
 
 async function handler(request) {
   if (!hasDatabase) return noDatabase();
@@ -182,7 +193,7 @@ async function handler(request) {
     const token = newToken();
     await sql`INSERT INTO sessions (token, username, expires_at) VALUES (${token}, ${u.username}, ${sessionExpiry()})`;
     const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${u.username}`;
-    fresh.departments = await departmentsOf(sql, fresh.username);
+    await hydrateUser(sql, fresh);
     return json({ user: publicUser(fresh) }, 200, { 'set-cookie': sessionCookie(token) });
   }
 
@@ -232,7 +243,7 @@ async function handler(request) {
     if (!res.ok) return json({ error: res.error }, 400);
     await renameUser(sql, me.username, to);
     const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${to}`;
-    fresh.departments = await departmentsOf(sql, to);
+    await hydrateUser(sql, fresh);
     return json({ user: publicUser(fresh) });
   }
 
@@ -274,7 +285,7 @@ async function handler(request) {
     const bound = await bindEmail(sql, me.username, email);
     if (!bound.ok) return json({ error: bound.error }, 409);
     const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${me.username}`;
-    fresh.departments = await departmentsOf(sql, me.username);
+    await hydrateUser(sql, fresh);
     return json({ user: publicUser(fresh) });
   }
 
@@ -335,7 +346,7 @@ async function handler(request) {
               VALUES (${token}, ${u.username}, ${sessionExpiry()})`;
 
     const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${u.username}`;
-    fresh.departments = await departmentsOf(sql, fresh.username);
+    await hydrateUser(sql, fresh);
     return json({ user: publicUser(fresh) }, 200, { 'set-cookie': sessionCookie(token) });
   }
 
@@ -372,7 +383,7 @@ async function handler(request) {
               VALUES (${token}, ${u.username}, ${sessionExpiry()})`;
     await sql`DELETE FROM sessions WHERE username = ${u.username} AND expires_at < now()`;
 
-    u.departments = await departmentsOf(sql, u.username);
+    await hydrateUser(sql, u);
     return json({ user: publicUser(u) }, 200, { 'set-cookie': sessionCookie(token) });
   }
 

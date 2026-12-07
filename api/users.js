@@ -22,6 +22,11 @@ import { accessSet } from '../lib/scope.js';
 import { withNode } from '../lib/http.js';
 import { APPROVER_ACCESS, approveRegistration, rejectRegistration } from '../lib/signup.js';
 import { prefsOf, setPref } from '../lib/notifyprefs.js';
+import {
+  ASSISTANT_SCOPES, DEFAULT_SCOPES, canAssistPrincipal, resolveActAs,
+  listAssistantsForPrincipal, listAllAssistantLinks, upsertAssistantLink,
+  removeAssistantLink, principalsOf,
+} from '../lib/assistants.js';
 
 /**
  * People: the directory everyone can see, the profile each person owns, and
@@ -172,6 +177,7 @@ const directoryRow = (u, grants = {}, viewer = null) => ({
   emailVerified: Boolean(u.email_verified_at),
   resetAllowed: u.reset_allowed,
   resetAllowedBy: u.reset_allowed_by,
+  officeApproval: Boolean(u.office_approval),
   // Deliberately no calendar_token here: this row is visible to every
   // signed-in person, and that token grants read access to someone's tasks.
 });
@@ -198,24 +204,187 @@ async function handler(request) {
    */
   if (action === 'free' || action === 'block' || action === 'clashes') {
     if (action === 'free' && request.method === 'GET') {
-      const who = url.searchParams.get('username') || me.username;
-      return json(await availabilityOf(sql, who, { forSelf: who === me.username }));
+      const who = String(
+        url.searchParams.get('target') || url.searchParams.get('for') || url.searchParams.get('username') || '',
+      ).trim() || me.username;
+      return json(await availabilityOf(sql, who, {
+        forSelf: who === me.username || canAssistPrincipal(me, who, 'schedule'),
+      }));
     }
     if (action === 'free' && request.method === 'PUT') {
-      return setAvailability(sql, me, await request.json().catch(() => ({})), { json });
+      const body = await request.json().catch(() => ({}));
+      const targetParam = String(url.searchParams.get('target') || url.searchParams.get('for') || '').trim();
+      if (targetParam && !body.username && !body.target && !body.for && !body.onBehalfOf) {
+        body.username = targetParam;
+      }
+      return setAvailability(sql, me, body, { json });
     }
     if (action === 'block' && request.method === 'POST') {
-      return addBlock(sql, me, await request.json().catch(() => ({})), { json });
+      const body = await request.json().catch(() => ({}));
+      const targetParam = String(url.searchParams.get('target') || url.searchParams.get('for') || '').trim();
+      if (targetParam && !body.username && !body.target && !body.for && !body.onBehalfOf) {
+        body.username = targetParam;
+      }
+      return addBlock(sql, me, body, { json });
     }
     if (action === 'block' && request.method === 'DELETE') {
       return removeBlock(sql, me, url.searchParams.get('id'), { json });
     }
     if (action === 'clashes' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const targetParam = String(
+        url.searchParams.get('target') || url.searchParams.get('for') ||
+        body.onBehalfOf || body.target || body.for || '',
+      ).trim();
+      let actor = me;
+      if (targetParam && targetParam !== me.username) {
+        const matchedScope = ['schedule', 'tasks', 'meetings'].find((sc) =>
+          canAssistPrincipal(me, targetParam, sc),
+        );
+        const resolved = await resolveActAs(sql, me, targetParam, matchedScope || 'schedule');
+        if (!resolved.ok) return json({ error: resolved.error }, resolved.status);
+        actor = resolved.effectiveUser;
+      }
       const roster = await sql`SELECT username, display_name, access FROM users`;
-      return checkClashes(sql, me, await request.json().catch(() => ({})),
+      return checkClashes(sql, actor, body,
         { json, people: roster.map((p) => ({ ...p, displayName: p.display_name })) });
     }
-  
+  }
+
+  /**
+   * Assistant links: who assists whom, and with what scopes.
+   *
+   *   GET           ?do=assistants                 my assistants & principals I assist
+   *   GET           ?do=assistants&all=1           admin/coadmin: all links
+   *   GET           ?do=assistants&principal=X     principal, admin/coadmin, or active assistant (read-only)
+   *   POST / PATCH  ?do=assistants                 upsert link
+   *   DELETE        ?do=assistants                 remove link
+   */
+  if (action === 'assistants') {
+    if (request.method === 'GET') {
+      const showAll = url.searchParams.get('all');
+      if (showAll === '1' || showAll === 'true') {
+        if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+        return json({
+          ok: true,
+          links: await listAllAssistantLinks(sql),
+          assistants: await listAssistantsForPrincipal(sql, me.username),
+          assisting: me.assisting || [],
+          scopes: ASSISTANT_SCOPES,
+          defaults: DEFAULT_SCOPES,
+        });
+      }
+      const askedPrincipal = String(url.searchParams.get('principal') || '').trim();
+      if (askedPrincipal) {
+        const isSelf = askedPrincipal.toLowerCase() === me.username.toLowerCase();
+        const isAssisting = (me.assisting || []).some(
+          (a) => a.active !== false && a.principal.toLowerCase() === askedPrincipal.toLowerCase(),
+        );
+        if (!isSelf && !canManageAccounts(me) && !isAssisting) {
+          return json({ error: 'FORBIDDEN' }, 403);
+        }
+        const [principalUser] = await sql`
+          SELECT username FROM users WHERE lower(username) = ${askedPrincipal.toLowerCase()}`;
+        if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+        const target = principalUser.username;
+        return json({
+          ok: true,
+          principal: target,
+          assistants: await listAssistantsForPrincipal(sql, target),
+          assisting: target === me.username ? (me.assisting || []) : await principalsOf(sql, target),
+          readOnly: target !== me.username && !canManageAccounts(me),
+          scopes: ASSISTANT_SCOPES,
+          defaults: DEFAULT_SCOPES,
+        });
+      }
+      return json({
+        ok: true,
+        assistants: await listAssistantsForPrincipal(sql, me.username),
+        assisting: me.assisting || [],
+        scopes: ASSISTANT_SCOPES,
+        defaults: DEFAULT_SCOPES,
+      });
+    }
+
+    if (request.method === 'POST' || request.method === 'PATCH') {
+      const body = await request.json().catch(() => ({}));
+      const principalInput = String(body.principal ?? '').trim() || me.username;
+      const assistantInput = String(body.assistant ?? '').trim();
+
+      let principalUser = null;
+      if (principalInput.toLowerCase() !== me.username.toLowerCase()) {
+        if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+        [principalUser] = await sql`
+          SELECT * FROM users WHERE lower(username) = ${principalInput.toLowerCase()}`;
+        if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+        const blocked = cannotActOn(me, principalUser);
+        if (blocked) return json({ error: blocked }, 403);
+      } else {
+        [principalUser] = await sql`SELECT * FROM users WHERE username = ${me.username}`;
+        if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+      }
+
+      if (!assistantInput) return json({ error: 'ASSISTANT_REQUIRED' }, 400);
+      const [assistantUser] = await sql`
+        SELECT * FROM users WHERE lower(username) = ${assistantInput.toLowerCase()}`;
+      if (!assistantUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+      if (principalUser.username === assistantUser.username) {
+        return json({ error: 'SELF_ASSISTANT' }, 400);
+      }
+
+      const link = await upsertAssistantLink(sql, {
+        principal: principalUser.username,
+        assistant: assistantUser.username,
+        roleLabel: body.roleLabel,
+        scopes: body.scopes,
+        active: body.active,
+        note: body.note,
+        actor: me.username,
+      });
+      const assistants = await listAssistantsForPrincipal(sql, principalUser.username);
+      return json({
+        ok: true,
+        link,
+        principal: principalUser.username,
+        assistants,
+        assisting: me.assisting || [],
+      });
+    }
+
+    if (request.method === 'DELETE') {
+      const body = await request.json().catch(() => ({}));
+      const principalInput = String(url.searchParams.get('principal') ?? body.principal ?? '').trim() || me.username;
+      const assistantInput = String(url.searchParams.get('assistant') ?? body.assistant ?? '').trim();
+
+      let principalUser = null;
+      if (principalInput.toLowerCase() !== me.username.toLowerCase()) {
+        if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+        [principalUser] = await sql`
+          SELECT * FROM users WHERE lower(username) = ${principalInput.toLowerCase()}`;
+        if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+        const blocked = cannotActOn(me, principalUser);
+        if (blocked) return json({ error: blocked }, 403);
+      } else {
+        principalUser = me;
+      }
+
+      if (!assistantInput) return json({ error: 'ASSISTANT_REQUIRED' }, 400);
+      const [assistantUser] = await sql`
+        SELECT username FROM users WHERE lower(username) = ${assistantInput.toLowerCase()}`;
+      if (!assistantUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+
+      const removed = await removeAssistantLink(sql, principalUser.username, assistantUser.username);
+      const assistants = await listAssistantsForPrincipal(sql, principalUser.username);
+      return json({
+        ok: true,
+        removed,
+        principal: principalUser.username,
+        assistants,
+        assisting: me.assisting || [],
+      });
+    }
+
+    return json({ error: 'METHOD' }, 405);
   }
 
   /**
@@ -394,7 +563,7 @@ async function handler(request) {
   // ---- directory ---------------------------------------------------------
   // `?do=org` is the one other GET on this endpoint, and it is answered
   // further down; without this it would be swallowed by the directory.
-  if (request.method === 'GET' && !['org', 'groups', 'tags', 'registrations', 'avatar'].includes(action)) {
+  if (request.method === 'GET' && !['org', 'groups', 'tags', 'registrations', 'avatar', 'assistants'].includes(action)) {
     const rows = await everybody(sql);
     const grants = await departmentsByUser(sql);
     return json({
@@ -407,6 +576,23 @@ async function handler(request) {
   // ---- my own profile ----------------------------------------------------
   if (request.method === 'PATCH' && action === 'me') {
     const body = await request.json().catch(() => ({}));
+    const targetFor = String(
+      url.searchParams.get('target') || url.searchParams.get('for') ||
+      body.target || body.for || body.onBehalfOf || '',
+    ).trim();
+    if (targetFor && targetFor !== me.username) {
+      const resolved = await resolveActAs(sql, me, targetFor, 'schedule');
+      if (!resolved.ok) return json({ error: resolved.error }, resolved.status);
+      if (body.officeApproval === undefined && body.office_approval === undefined) {
+        return json({ error: 'NOTHING_TO_DO' }, 400);
+      }
+      const officeApproval = Boolean(body.officeApproval ?? body.office_approval);
+      await sql`
+        UPDATE users SET office_approval = ${officeApproval}, updated_at = now()
+        WHERE username = ${resolved.principal}`;
+      return json({ ok: true, username: resolved.principal, officeApproval });
+    }
+
     const patch = {};
 
     /**
@@ -442,6 +628,10 @@ async function handler(request) {
       patch.theme = ['light', 'dark', 'system'].includes(body.theme) ? body.theme : 'system';
     }
 
+    if (body.officeApproval !== undefined || body.office_approval !== undefined) {
+      patch.officeApproval = Boolean(body.officeApproval ?? body.office_approval);
+    }
+
     /**
      * Username is the key the sheet, sessions and every task assignment hang
      * off, so it is not editable here. The sheet owns it: change it there and
@@ -453,18 +643,24 @@ async function handler(request) {
 
     await sql`
       UPDATE users SET
-        display_name = COALESCE(${patch.displayName ?? null}, display_name),
-        avatar       = CASE WHEN ${patch.avatar !== undefined} THEN ${patch.avatar ?? null} ELSE avatar END,
-        lang         = COALESCE(${patch.lang ?? null}, lang),
-        theme        = COALESCE(${patch.theme ?? null}, theme),
-        updated_at   = now()
+        display_name    = COALESCE(${patch.displayName ?? null}, display_name),
+        avatar          = CASE WHEN ${patch.avatar !== undefined} THEN ${patch.avatar ?? null} ELSE avatar END,
+        lang            = COALESCE(${patch.lang ?? null}, lang),
+        theme           = COALESCE(${patch.theme ?? null}, theme),
+        office_approval = CASE WHEN ${patch.officeApproval !== undefined} THEN ${Boolean(patch.officeApproval)} ELSE office_approval END,
+        updated_at      = now()
       WHERE username = ${me.username}`;
 
     const [fresh] = await sql`
       SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${me.username}`;
     fresh.departments = await departmentsOf(sql, me.username);
     return json({
-      user: { ...directoryRow(fresh), theme: fresh.theme, calendarToken: fresh.calendar_token || null },
+      user: {
+        ...directoryRow(fresh),
+        theme: fresh.theme,
+        calendarToken: fresh.calendar_token || null,
+        officeApproval: Boolean(fresh.office_approval),
+      },
     });
   }
 
@@ -515,6 +711,9 @@ async function handler(request) {
       if (body.nickname !== undefined) fields.nickname = text(body.nickname, 60);
       if (body.position !== undefined) fields.position = text(body.position, 120);
       if (body.isHead !== undefined) fields.is_head = Boolean(body.isHead);
+      if (body.officeApproval !== undefined || body.office_approval !== undefined) {
+        fields.office_approval = Boolean(body.officeApproval ?? body.office_approval);
+      }
       if (body.removeAvatar) fields.avatar = null;
       for (const [col, val] of Object.entries(fields)) {
         await sql.query(`UPDATE users SET ${col} = $1, updated_at = now() WHERE username = $2`, [val, target.username]);
