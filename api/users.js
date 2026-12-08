@@ -260,6 +260,27 @@ async function handler(request) {
    *   POST / PATCH  ?do=assistants                 upsert link
    *   DELETE        ?do=assistants                 remove link
    */
+  /**
+   * Who may set a chair's secretary:
+   *   - admin: for anybody;
+   *   - co-admin: for anybody except an Admin account (a co-admin making
+   *     somebody the admin's secretary would hand them the admin's desk);
+   *   - editor (ประธานฝ่าย) and above: for themselves only.
+   * Removing your own secretary is always allowed.
+   */
+  const secretaryBlock = (principalUser, removing = false) => {
+    if (principalUser.username === me.username) {
+      if (removing) return null;
+      return [ACCESS.ADMIN, ACCESS.COADMIN, ACCESS.EDITOR].includes(me.access)
+        ? null : 'ONLY_EDITORS_SET_SECRETARY';
+    }
+    if (me.access === ACCESS.ADMIN) return null;
+    if (me.access === ACCESS.COADMIN) {
+      return principalUser.access === ACCESS.ADMIN ? 'COADMIN_CANNOT_TOUCH_ADMIN' : null;
+    }
+    return 'EDITORS_CANNOT_MANAGE_ACCOUNTS';
+  };
+
   if (action === 'assistants') {
     if (request.method === 'GET') {
       const showAll = url.searchParams.get('all');
@@ -317,11 +338,13 @@ async function handler(request) {
         [principalUser] = await sql`
           SELECT * FROM users WHERE lower(username) = ${principalInput.toLowerCase()}`;
         if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
-        const blocked = cannotActOn(me, principalUser);
-        if (blocked) return json({ error: blocked }, 403);
       } else {
         [principalUser] = await sql`SELECT * FROM users WHERE username = ${me.username}`;
         if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
+      }
+      {
+        const blocked = secretaryBlock(principalUser);
+        if (blocked) return json({ error: blocked }, 403);
       }
 
       if (!assistantInput) return json({ error: 'ASSISTANT_REQUIRED' }, 400);
@@ -362,7 +385,7 @@ async function handler(request) {
         [principalUser] = await sql`
           SELECT * FROM users WHERE lower(username) = ${principalInput.toLowerCase()}`;
         if (!principalUser) return json({ error: 'USER_NOT_FOUND' }, 404);
-        const blocked = cannotActOn(me, principalUser);
+        const blocked = secretaryBlock(principalUser, true);
         if (blocked) return json({ error: blocked }, 403);
       } else {
         principalUser = me;

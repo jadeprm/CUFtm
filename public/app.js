@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-08a';
+  var APP_VERSION = '2026-12-08b';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -19898,6 +19898,16 @@
     });
   }
 
+  /** ประธานฝ่าย (Editor) and above may set their own secretary. */
+  function maySetOwnSecretary() {
+    return Boolean(S.user) && ['admin', 'coadmin', 'editor'].indexOf(S.user.access) !== -1;
+  }
+
+  /** My secretaries, in a modal — from the chair's desk, without the trip to the profile. */
+  function openMySecretaries() {
+    formModal(t('myAssistantsTitle'), [myAssistantsBox()], [], { wide: true });
+  }
+
   /** Is this person anybody's secretary right now? Shows โต๊ะเลขาประธาน. */
   function isAssistantAnywhere() {
     return assistingFor(null).length > 0;
@@ -19978,7 +19988,12 @@
     var principalVal = existing ? existing.principal : (opts.principal || (opts.assistant ? '' : (S.user && S.user.username)) || '');
     var principalSel = opts.allowPickPrincipal && !existing
       ? h('select', {}, [h('option', { value: '', text: '— ' + t('assistantPrincipalPick') + ' —' })].concat(
-          activeUsers.filter(function (u) { return u.username !== opts.assistant; }).map(function (u) {
+          activeUsers.filter(function (u) {
+            if (u.username === opts.assistant) return false;
+            // A co-admin may not appoint a secretary for an Admin account.
+            if (S.user && S.user.access === 'coadmin' && u.access === 'admin') return false;
+            return true;
+          }).map(function (u) {
             return h('option', {
               value: u.username,
               text: u.displayName + (u.position ? ' · ' + u.position : ''),
@@ -20175,17 +20190,21 @@
     wrap.appendChild(h('label', { class: 'inline-check' }, [approvalCb, t('officeApproval')]));
     wrap.appendChild(h('small', { class: 'hint', text: t('officeApprovalHint') }));
     wrap.appendChild(listEl);
-    wrap.appendChild(h('div', { class: 'desk-item-actions' }, [
-      h('button', {
-        type: 'button', class: 'btn sm primary', text: '+ ' + t('assistantAdd'),
-        onclick: function () {
-          openAssistantModal({
-            principal: S.user.username,
-            onSaved: function () { sayOk(t('assistantSaved')); loadAssistants(); },
-          });
-        },
-      }),
-    ]));
+    if (maySetOwnSecretary()) {
+      wrap.appendChild(h('div', { class: 'desk-item-actions' }, [
+        h('button', {
+          type: 'button', class: 'btn sm primary', text: '+ ' + t('assistantAdd'),
+          onclick: function () {
+            openAssistantModal({
+              principal: S.user.username,
+              onSaved: function () { sayOk(t('assistantSaved')); loadAssistants(); },
+            });
+          },
+        }),
+      ]));
+    } else {
+      wrap.appendChild(h('small', { class: 'hint', text: t('secOnlyEditorsHint') }));
+    }
     wrap.appendChild(h('h4', { style: 'margin:8px 0 0;font-size:13.5px', text: t('assistingWhoTitle') }));
     wrap.appendChild(assistingEl);
     paintAssisting();
@@ -20984,6 +21003,7 @@
           h('div', { class: 'desk-head' }, [
             h('h2', { style: 'margin:0;font-size:18px', text: t('navDesk') }),
             h('span', { class: 'grow' }),
+            maySetOwnSecretary() ? h('button', { type: 'button', class: 'btn', text: t('mySecretariesBtn'), onclick: openMySecretaries }) : null,
             h('button', {
               type: 'button', class: 'btn primary', text: '+ ' + t('briefNew'),
               onclick: function () { openNewBriefModal(''); },
@@ -21046,6 +21066,7 @@
             : t('deskOwnTitle') }),
           h('p', { class: 'hint', text: t(mode === 'sec' ? 'secDeskIntro' : 'deskOwnIntro') }),
         ]),
+        mode === 'own' && maySetOwnSecretary() ? h('button', { type: 'button', class: 'btn sm', text: t('mySecretariesBtn'), onclick: openMySecretaries }) : null,
         mode === 'own' && hasSecTargets ? h('a', { class: 'btn sm', href: '#/secdesk', text: t('navSecDesk') + ' \u203a' }) : null,
         mode === 'sec' && allTargets.some(function (tg) { return tg.isSelf; })
           ? h('a', { class: 'btn sm', href: '#/desk', text: t('navDesk') + ' \u203a' }) : null,

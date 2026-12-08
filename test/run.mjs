@@ -11072,6 +11072,30 @@ r = await call(tasksApi, '/api/tasks?do=mark', {
 jadeView = (await call(tasksApi, '/api/tasks', { as: 'admin' })).data.tasks.find((x) => x.id === markTask.id);
 ok('an empty mark goes back to the default', r.status === 200 && jadeView?.kind === 'track' && jadeView?.mark === '');
 
+// ===========================================================================
+head('141. Who may set a chair\'s secretary');
+await sql`UPDATE users SET active = TRUE, suspended = FALSE WHERE username IN ('Kaew_VP', 'Kungking_HeadCon', 'Ikkew_HeadOper1', 'Fah_StaffCon', 'Yam_HeadSpon')`;
+const secBody = (principal, assistant) => ({ principal, assistant, roleLabel: 'เลขาประธาน', scopes: { tasks: true, notify: true } });
+
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Kungking_HeadCon', 'Fah_StaffCon') });
+ok('a co-admin sets a secretary for a ประธานฝ่าย', r.status === 200 && r.data.principal === 'Kungking_HeadCon', JSON.stringify(r.data).slice(0, 160));
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Gorn_VP', 'Fah_StaffCon') });
+ok('...and for another co-admin', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Jade_Pres', 'Fah_StaffCon') });
+ok('...but not for an Admin account', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_ADMIN');
+r = await call(usersApi, '/api/users?do=assistants&principal=Gorn_VP&assistant=Fah_StaffCon', { method: 'DELETE', as: 'coadmin' });
+ok('a co-admin removes a secretary they set', r.status === 200 && r.data.removed !== false);
+
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'oper', body: { assistant: 'Yam_HeadSpon', scopes: { tasks: true } } });
+ok('a ประธานฝ่าย (Editor) sets their own secretary', r.status === 200 && r.data.principal === 'Ikkew_HeadOper1', JSON.stringify(r.data).slice(0, 160));
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'oper', body: secBody('Kungking_HeadCon', 'Yam_HeadSpon') });
+ok('...but not somebody else\'s', r.status === 403 && r.data.error === 'EDITORS_CANNOT_MANAGE_ACCOUNTS');
+r = await call(usersApi, '/api/users?do=assistants&assistant=Yam_HeadSpon', { method: 'DELETE', as: 'oper' });
+ok('...and removes their own', r.status === 200);
+
+r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'member', body: { assistant: 'Fah_StaffCon', scopes: { tasks: true } } });
+ok('a สมาชิกฝ่าย cannot set a secretary for themselves', r.status === 403 && r.data.error === 'ONLY_EDITORS_SET_SECRETARY');
+
 setMailDriver(null);
 if (keepCron !== undefined) process.env.CRON_SECRET = keepCron;
 

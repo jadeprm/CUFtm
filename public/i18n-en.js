@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-08a';
+window.STRINGS_EN_VERSION = '2026-12-08b';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -20,6 +20,9 @@ Object.assign(window.STRINGS, {
     navDeskShort: 'Desk',
     navSecDesk: 'Secretary desk',
     navSecDeskShort: 'Sec. desk',
+    mySecretariesBtn: 'My secretaries',
+    secOnlyEditorsHint: 'Department heads (Editor) and above can set their own secretary. Otherwise ask an admin or co-admin.',
+    errOnlyEditorsSecretary: 'Only department heads (Editor) and above can set their own secretary',
     secDeskSubtitle: 'Handle work, bookings and documents for the chairs you assist',
     secDeskNone: 'You are not a secretary to anyone yet. An admin can set it on the user management page (Make secretary), or the chair can add you from their profile.',
     secDeskFor: 'Secretary desk · for %s',

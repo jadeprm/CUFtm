@@ -11,6 +11,12 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-08 (b) — who may set a chair's secretary · version `2026-12-08b`
+
+* **Rule (`api/users.js` `?do=assistants`).** Admin: for anybody. Co-admin: for anybody except an Admin account (`COADMIN_CANNOT_TOUCH_ADMIN`) — previously blocked for every Admin and Co-Admin principal. Editor (ประธานฝ่าย) and above: for themselves only; below Editor gets `ONLY_EDITORS_SET_SECRETARY`. Removing your own secretary is always allowed.
+* **UI (`public/app.js`).** "เลขาของฉัน" button on โต๊ะประธาน (and on the desk's staff panel) for Editor and above, opening the same box as the profile. The profile's "+ เพิ่มเลขา" shows only for Editor and above. A co-admin's principal picker leaves out Admin accounts.
+* **Tests.** `test/run.mjs` §141 (8 checks). Full suite: same 8 pre-existing failures.
+
 ## 2026-12-08 (a) — โต๊ะประธาน / โต๊ะเลขาประธาน split, optional briefs, secretary role in user management, do / track on tasks · version `2026-12-08a`
 
 * **Two desks (`public/app.js`, `public/index.html`, `public/theme.css`).** `#/desk` is now only the principal's own desk (โต๊ะประธาน · ของฉัน, no switcher; tab "รอตัดสินใจ" first). New `#/secdesk` โต๊ะเลขาประธาน (teal) appears in the nav for anyone who is somebody's secretary, with its own banner "โต๊ะเลขา · ดูแล …", a switcher only when they assist more than one principal, and tabs ordered for the secretary's work: วันนี้ · งานของประธาน · คำขอนัดหมาย · สรุป · บรีฟ (ไม่บังคับ). A pure secretary opening `#/desk` from a notification lands on `#/secdesk`.

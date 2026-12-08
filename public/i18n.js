@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-08a';
+window.STRINGS_VERSION = '2026-12-08b';
 
 window.STRINGS = {
   th: {
@@ -29,6 +29,9 @@ window.STRINGS = {
     navDeskShort: 'โต๊ะประธาน',
     navSecDesk: 'โต๊ะเลขาประธาน',
     navSecDeskShort: 'โต๊ะเลขา',
+    mySecretariesBtn: 'เลขาของฉัน',
+    secOnlyEditorsHint: 'ประธานฝ่าย (Editor) ขึ้นไปตั้งเลขาของตัวเองได้ ถ้าต้องการเลขา ให้แอดมินหรือ co-admin ตั้งให้',
+    errOnlyEditorsSecretary: 'ตั้งเลขาของตัวเองได้เฉพาะประธานฝ่าย (Editor) ขึ้นไป',
     secDeskSubtitle: 'จัดการงาน นัดหมาย และเอกสารแทนประธานที่คุณดูแล',
     secDeskNone: 'คุณยังไม่ได้เป็นเลขาของประธานคนใด ให้แอดมินตั้งที่หน้าจัดการผู้ใช้ (ปุ่ม "ตั้งเป็นเลขาประธาน") หรือให้ประธานเพิ่มคุณจากหน้าโปรไฟล์',
     secDeskFor: 'โต๊ะเลขา · ดูแล %s',
@@ -2519,6 +2522,7 @@ window.ERROR_KEYS = {
   // Chair's Desk, assistants, delegation, nudges & booking approval
   FORBIDDEN_ACT_AS: 'errForbiddenActAs',
   BAD_MARK: 'errBadMark',
+  ONLY_EDITORS_SET_SECRETARY: 'errOnlyEditorsSecretary',
   FORBIDDEN_CHAIR_NOTE: 'errForbiddenChairNote',
   ONLY_PRINCIPAL_CAN_DECIDE: 'errOnlyPrincipalCanDecide',
   NUDGE_COOLDOWN: 'errNudgeCooldown',
