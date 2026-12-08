@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-08b';
+window.STRINGS_EN_VERSION = '2026-12-08c';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -879,6 +879,19 @@ Object.assign(window.STRINGS, {
     errNeedsNumber: 'Needs at least one number.',
     errTooCommon: 'That password is too easy to guess.',
     errMismatch: "Those two don't match.",
+    setupCodeLabel: 'Setup code',
+    setupCodeHint: 'Ask an admin or co-admin for it — it lasts 7 days.',
+    setupCodeHintMail: 'Ask an admin for it, or have one sent to your email.',
+    setupCodeEmail: 'Send a code to my email',
+    setupCodeMailed: 'A 6-digit code is on its way to your email. It lasts 10 minutes.',
+    errSetupCodeRequired: 'Enter your setup code.',
+    errSetupCodeWrong: 'That setup code is wrong or has expired. Ask an admin for a new one.',
+    errHasPassword: 'This account already has a password — authorise a reset first.',
+    setupCodeIssue: 'Issue setup code',
+    setupCodeIssueHint: 'Make a new code the owner uses to set their password; the old one stops working.',
+    setupCodeTitle: 'Setup code',
+    setupCodeFor: 'Code for %s — shown once. Tap it to copy.',
+    setupCodeTell: 'Give this code to the account owner directly (not in a group chat). They open the site, enter their username, then this code when setting a password. It lasts 7 days.',
     errResetNotAuthorised: 'An admin has to authorise a reset first.',
     errResetPending: 'A reset was authorised — set a new password.',
     errCoadminAdmin: "Co-Admins can't change an Admin's account.",

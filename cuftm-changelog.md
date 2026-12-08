@@ -11,6 +11,16 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-08 (c) — security fixes from the site review · version `2026-12-08c`
+
+* **Setup codes close the account-claiming hole (`lib/auth.js`, `api/auth.js`, `api/users.js`, `lib/db.js`).** Before this, an account with no password (made by an admin, or read in from the roster sheet), or one with a reset unlocked, could be claimed by anyone who knew the username: `?do=setup` asked for nothing else. Setting a first password now needs a setup code: an 8-character code (format `ABCD-2345`, no look-alike letters, lasts 7 days, stored only as a SHA-256 hash in `users.setup_code_hash`) or, for an account with a proved email, a 6-digit code mailed by the new `?do=setup-send`. Wrong codes count against the login rate limit. The code is spent on use.
+  * Admins get the code when they add a member (`?do=add` returns `setupCode`), when they authorise a reset, and from a new "ออกรหัสเริ่มใช้งาน" button on any account that still has to set a password (`?do=manage` with `issueSetupCode: true`; a new code makes the old one stop working). It is shown once in a box with a copy chip.
+  * **Action after deploy:** anybody who has not yet set a password, including people still on a pending reset, needs a code from an admin. Admin → จัดการผู้ใช้ → filter "ยังไม่ตั้งรหัสผ่าน" → ออกรหัสเริ่มใช้งาน.
+* **Briefs cannot skip the secretary (`lib/desk.js`).** Removed the `direct: true` flag any sender could set to jump triage. The rules from (a) still decide it.
+* **Push subscriptions (`api/push.js`).** `replaces` now deletes only the caller's own subscription.
+* **Calendar feed (`api/calendar.js`).** `cache-control: private` so a shared cache does not keep a person's tasks.
+* **Tests.** `test/run.mjs` §2 and §4 gain setup-code checks (missing, made-up, somebody else's, expired, spent, reissued, refused when a password exists); the harness issues a code for setup calls that do not test codes. Full suite: same 8 pre-existing failures.
+
 ## 2026-12-08 (b) — who may set a chair's secretary · version `2026-12-08b`
 
 * **Rule (`api/users.js` `?do=assistants`).** Admin: for anybody. Co-admin: for anybody except an Admin account (`COADMIN_CANNOT_TOUCH_ADMIN`) — previously blocked for every Admin and Co-Admin principal. Editor (ประธานฝ่าย) and above: for themselves only; below Editor gets `ONLY_EDITORS_SET_SECRETARY`. Removing your own secretary is always allowed.

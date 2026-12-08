@@ -221,8 +221,10 @@ async function handler(request) {
     headers: {
       'content-type': 'text/calendar; charset=utf-8',
       'content-disposition': 'inline; filename="fair-tasks.ics"',
-      // Short cache: Google re-fetches on its own schedule anyway.
-      'cache-control': 'public, max-age=600',
+      // Short cache: Google re-fetches on its own schedule anyway. Private,
+      // because the feed is somebody's own tasks: a shared cache must not
+      // keep a copy.
+      'cache-control': 'private, max-age=600',
     },
   });
 }

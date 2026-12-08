@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-08b';
+  var APP_VERSION = '2026-12-08c';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -840,6 +840,11 @@
     $('auth-register').hidden = authState.mode !== 'ask';
     $('auth-forgot').textContent = t('forgotTitle');
     $('field-confirm').hidden = !setup;
+    $('field-setup-code').hidden = !setup;
+    $('setup-code-mail').hidden = !(setup && known && known.canEmailCode);
+    $('setup-code-hint').textContent = setup
+      ? (known && known.canEmailCode ? t('setupCodeHintMail') : t('setupCodeHint'))
+      : '';
     $('pw-rules').textContent = setup ? t('pwRules') : '';
     $('auth-submit').textContent = authState.mode === 'ask' ? t('continue')
       : setup ? t('savePassword') : t('signIn');
@@ -890,7 +895,9 @@
 
     if (setup) {
       if (password !== $('in-confirm').value) { showAuthNotice(t('errMismatch')); return; }
-      api('/api/auth?do=setup', { method: 'POST', body: { username: authState.username, password: password } })
+      var setupCode = $('in-setup-code').value.trim();
+      if (!setupCode) { showAuthNotice(t('errSetupCodeRequired')); $('in-setup-code').focus(); return; }
+      api('/api/auth?do=setup', { method: 'POST', body: { username: authState.username, password: password, code: setupCode } })
         .then(function (data) {
           S.user = data.user; S.lang = data.user.lang || S.lang;
           if (data.user.theme) applyTheme(data.user.theme);
@@ -919,8 +926,17 @@
 
   $('auth-back').addEventListener('click', function () {
     authState.mode = 'ask'; authState.known = null;
-    $('in-password').value = ''; $('in-confirm').value = '';
+    $('in-password').value = ''; $('in-confirm').value = ''; $('in-setup-code').value = '';
     showAuthNotice(''); renderAuth();
+  });
+  /** A first-password code by mail, for somebody whose address is proved. */
+  $('setup-code-mail').addEventListener('click', function () {
+    var btn = $('setup-code-mail');
+    btn.disabled = true;
+    api('/api/auth?do=setup-send', { method: 'POST', body: { username: authState.username } })
+      .then(function () { showAuthNotice(t('setupCodeMailed'), 'ok'); })
+      .catch(function (err) { showAuthNotice(errText(err.code)); })
+      .then(function () { setTimeout(function () { btn.disabled = false; }, 45000); });
   });
   $('auth-forgot').addEventListener('click', function () { renderForgot(); });
 
@@ -12126,6 +12142,10 @@
              * The admin switch stays only for those who have none, who
              * otherwise could never get back in.
              */
+            (!u.hasPassword || u.resetAllowed) ? h('button', {
+              class: 'btn sm', text: t('setupCodeIssue'), title: t('setupCodeIssueHint'),
+              onclick: function () { manage(u, { issueSetupCode: true }); },
+            }) : null,
             (u.emailVerified && !u.resetAllowed) ? null : h('button', {
               class: 'btn sm', text: u.resetAllowed ? t('cancelReset') : t('allowReset'),
               title: t('resetNeedsNoEmail'),
@@ -12404,6 +12424,7 @@
         .then(function (data) {
           var i = S.users.findIndex(function (u) { return u.username === data.user.username; });
           if (i !== -1) S.users[i] = data.user;
+          if (data.setupCode) showSetupCode(data.user.username, data.setupCode);
           // Say what happened to the sheet, every time something was meant to
           // reach it. Silence here is how an admin ends up trusting a change
           // that only exists in one of the two places.
@@ -16393,6 +16414,18 @@
 
   /* ---- appointments ---- */
 
+  /**
+   * The one time an admin sees a setup code: big, copyable, with what to
+   * tell the person. It is not stored anywhere they could read it again.
+   */
+  function showSetupCode(username, code) {
+    formModal(t('setupCodeTitle'), [
+      h('p', { text: t('setupCodeFor').replace('%s', username) }),
+      h('div', { style: 'font-size:1.6rem;letter-spacing:.12em;margin:10px 0' }, [codeChip(code)]),
+      h('p', { class: 'hint', text: t('setupCodeTell') }),
+    ], []);
+  }
+
   function formModal(title, bodyNodes, buttons, opts) {
     var veil = h('div', { class: 'veil' });
     var footer = h('footer', {}, buttons.concat([h('button', { class: 'btn', text: t('close'), onclick: function () { veil.remove(); } })]));
@@ -18475,6 +18508,7 @@
              */
             say('ok', t('orgMemberAdded').replace('%s', d.username));
             renderPage();
+            if (d.setupCode) showSetupCode(d.username, d.setupCode);
           })
           .catch(function (err) {
             saveBtn.disabled = false;

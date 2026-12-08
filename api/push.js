@@ -156,7 +156,9 @@ async function handler(request) {
     // The browser may have rotated the endpoint; drop the one it replaces so
     // the same phone does not end up counted twice and pushed to twice.
     if (body.replaces) {
-      await sql`DELETE FROM push_subscriptions WHERE endpoint = ${clean(body.replaces, 1000)}`;
+      // Only my own: an endpoint string is all it takes to name somebody else's.
+      await sql`DELETE FROM push_subscriptions
+                WHERE endpoint = ${clean(body.replaces, 1000)} AND username = ${me.username}`;
     }
 
     /**

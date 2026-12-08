@@ -404,7 +404,21 @@ function makeRequest(path, { method = 'GET', body, as } = {}) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
 }
+/**
+ * Setting a first password now takes a setup code. Tests that are about
+ * something else get one issued for them, as an admin would; a test that
+ * passes `code` (even an empty one) is testing the code itself.
+ */
+async function withSetupCode(path, opts) {
+  if (!/[?&]do=setup(&|$)/.test(path) || !opts.body || 'code' in opts.body) return opts;
+  const { issueSetupCode } = await import('../lib/auth.js');
+  const { sql: s2 } = getSql();
+  const [u] = await s2`SELECT username FROM users WHERE lower(username) = ${String(opts.body.username || '').toLowerCase()}`;
+  if (!u) return opts;
+  return { ...opts, body: { ...opts.body, code: await issueSetupCode(s2, u.username) } };
+}
 async function call(fn, path, opts = {}) {
+  opts = await withSetupCode(path, opts);
   const res = await fn(makeRequest(path, opts));
   const text = await res.text();
   let data = {};
@@ -518,9 +532,31 @@ ok('rejects a password with no number', r.data.error === 'NEEDS_NUMBER');
 r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'password1' } });
 ok('rejects an obvious password', r.data.error === 'TOO_COMMON');
 
+// Knowing a username is not enough to claim an account that has no password.
+r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: '' } });
+ok('a first password needs a setup code', r.status === 400 && r.data.error === 'SETUP_CODE_REQUIRED', r.data.error);
+r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: 'ABCD-2345' } });
+ok('...and a made-up code is refused', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
+{
+  const { issueSetupCode } = await import('../lib/auth.js');
+  const other = await issueSetupCode(sql, 'Ploy_StaffCon');
+  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: other } });
+  ok('...as is a real code that belongs to somebody else', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
+  await sql`UPDATE users SET setup_code_hash = NULL, setup_code_expires = NULL WHERE username = 'Ploy_StaffCon'`;
+  const mine = await issueSetupCode(sql, 'Jade_Pres');
+  await sql`UPDATE users SET setup_code_expires = now() - interval '1 minute' WHERE username = 'Jade_Pres'`;
+  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: mine } });
+  ok('...and so is an expired one', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
+  await sql`DELETE FROM login_attempts`;
+}
+r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'Jade_Pres' } });
+ok('check does not offer a mailed code to an account with no address', r.data.canEmailCode === false);
+
 r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'fairAdmin1' }, remember: 'admin' });
 ok('admin sets their first password and is signed in', r.status === 200 && r.data.user.access === 'admin');
 ok('a session cookie was issued', Boolean(jar.admin));
+ok('the setup code is spent once used',
+  (await sql`SELECT setup_code_hash FROM users WHERE username = 'Jade_Pres'`)[0].setup_code_hash === null);
 
 // THE important one: nobody can overwrite an existing password unasked.
 r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'hijacked9' } });
@@ -582,6 +618,17 @@ head('4. Password reset, start to finish');
 r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Kungking_HeadCon', allowReset: true } });
 ok('admin authorises a reset', r.status === 200 && r.data.user.resetAllowed === true);
 ok('it records who authorised it', r.data.user.resetAllowedBy === 'Jade_Pres');
+ok('...and is handed a setup code to pass on', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r.data.setupCode || ''), r.data.setupCode);
+{
+  const handed = r.data.setupCode;
+  const r2 = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Kungking_HeadCon', issueSetupCode: true } });
+  ok('a fresh code can be issued while the reset is open', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r2.data.setupCode || ''));
+  const r3 = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Kungking_HeadCon', password: 'brandNew22', code: handed } });
+  ok('...and the old code stops working', r3.status === 403 && r3.data.error === 'SETUP_CODE_WRONG', r3.data.error);
+  const r4 = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Jade_Pres', issueSetupCode: true } });
+  ok('no setup code for somebody who already has a password', r4.status === 400 && r4.data.error === 'HAS_PASSWORD', r4.data.error);
+  await sql`DELETE FROM login_attempts`;
+}
 
 r = await call(tasksApi, '/api/tasks', { as: 'editor' });
 ok('authorising a reset ends that person’s existing sessions', r.status === 401);
@@ -8767,6 +8814,7 @@ const [orgMade] = await sql`SELECT * FROM users WHERE username = 'Erng_MemDecor'
 ok('...filed in the right ฝ่าย and หน่วย',
   orgMade.department === 'content' && orgMade.unit === 'ตกแต่งสถานที่', `${orgMade.department}/${orgMade.unit}`);
 ok('...with no password, which is theirs to set', !orgMade.password_hash);
+ok('...and the admin gets the setup code to hand them', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r.data.setupCode || ''));
 ok('...and marked as not coming from the sheet', orgMade.off_sheet === true);
 
 r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {

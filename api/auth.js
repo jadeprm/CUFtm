@@ -6,6 +6,7 @@ import {
   currentUser, departmentsOf, hashPassword, verifyPassword, passwordProblem,
   newToken, sessionCookie, sessionExpiry,
   checkLoginRateLimit, recordFailedLogin, clearFailedLogins,
+  setupCodeMatches, clearSetupCode, normalizeSetupCode,
 } from '../lib/auth.js';
 import { assistingForUser, listAssistantsForPrincipal } from '../lib/assistants.js';
 import { emailEnforced, mailConfigured } from '../lib/mail.js';
@@ -291,7 +292,8 @@ async function handler(request) {
 
   if (action === 'check') {
     const [u] = await sql`
-      SELECT username, display_name, sheet_name, avatar, password_hash, reset_allowed
+      SELECT username, display_name, sheet_name, avatar, password_hash, reset_allowed,
+             (email IS NOT NULL AND email <> '' AND email_verified_at IS NOT NULL) AS has_email
       FROM users WHERE lower(username) = ${username.toLowerCase()}
         AND active = true AND suspended = false`;
 
@@ -312,7 +314,27 @@ async function handler(request) {
       displayName: u.display_name || u.sheet_name,
       avatar: safeAvatar,
       needsSetup: !u.password_hash || u.reset_allowed,
+      // Setting that first password takes a code: one from an admin, or, for
+      // somebody with a proved address, one sent there.
+      canEmailCode: Boolean((!u.password_hash || u.reset_allowed) && u.has_email && mailConfigured()),
     });
+  }
+
+  /**
+   * Mailing a setup code to the address on the account. Answers the same
+   * whatever happens, so it says nothing about who has an address.
+   */
+  if (action === 'setup-send') {
+    const [u] = await sql`
+      SELECT username, email, password_hash, reset_allowed FROM users
+      WHERE lower(username) = ${username.toLowerCase()}
+        AND active = true AND suspended = false
+        AND email IS NOT NULL AND email <> '' AND email_verified_at IS NOT NULL`;
+    if (u && (!u.password_hash || u.reset_allowed) && mailConfigured()) {
+      const sent = await issueCode(sql, { purpose: 'setup', subject: u.username, email: cleanEmail(u.email) });
+      if (!sent.ok && sent.error === 'CODE_TOO_SOON') return json({ error: 'CODE_TOO_SOON', wait: sent.wait }, 429);
+    }
+    return json({ ok: true });
   }
 
   if (action === 'setup') {
@@ -332,6 +354,30 @@ async function handler(request) {
       return json({ error: 'RESET_NOT_AUTHORISED' }, 403);
     }
 
+    /**
+     * Knowing the username is not enough: the person also brings the setup
+     * code an admin gave them, or the one mailed to their proved address.
+     * Wrong codes count against the same limit as wrong passwords.
+     */
+    const rate = await checkLoginRateLimit(sql, u.username);
+    if (!rate.allowed) {
+      return json({ error: 'TOO_MANY_ATTEMPTS', retryAfter: rate.retryAfter }, 429,
+        { 'retry-after': String(rate.retryAfter) });
+    }
+    const givenCode = String(body.code ?? '').trim();
+    if (!normalizeSetupCode(givenCode)) return json({ error: 'SETUP_CODE_REQUIRED' }, 400);
+    let codeOk = setupCodeMatches(u, givenCode);
+    if (!codeOk && u.email && u.email_verified_at && /^\d{6}$/.test(givenCode.replace(/\s/g, ''))) {
+      const res = await checkCode(sql, {
+        purpose: 'setup', subject: u.username, email: cleanEmail(u.email), code: givenCode.replace(/\s/g, ''),
+      });
+      codeOk = res.ok;
+    }
+    if (!codeOk) {
+      await recordFailedLogin(sql, u.username);
+      return json({ error: 'SETUP_CODE_WRONG' }, 403);
+    }
+
     const { hash, salt } = await hashPassword(password);
     await sql`
       UPDATE users SET password_hash = ${hash}, password_salt = ${salt},
@@ -340,6 +386,8 @@ async function handler(request) {
 
     // Any older session elsewhere is invalidated by a password change.
     await sql`DELETE FROM sessions WHERE username = ${u.username}`;
+    await clearSetupCode(sql, u.username);
+    await clearFailedLogins(sql, u.username);
 
     const token = newToken();
     await sql`INSERT INTO sessions (token, username, expires_at)

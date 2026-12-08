@@ -2,6 +2,7 @@ import { getSql, json, noDatabase, hasDatabase, requestUrl, forgetOrg } from '..
 import {
   currentUser, canManageAccounts, cannotActOn, ACCESS, newToken,
   departmentsByUser, departmentsOf, setDepartments, normaliseAccess, ACCESS_ORDER,
+  issueSetupCode, clearSetupCode,
 } from '../lib/auth.js';
 import {
   isDepartment, expandAccess, departmentByKey, matchUnit, DEPARTMENT_KEYS,
@@ -699,6 +700,7 @@ async function handler(request) {
     if (blocked) return json({ error: blocked }, blocked === 'NO_SUCH_USER' ? 404 : 403);
 
     const sets = [];
+    let setupCode = null;
 
     // Authorise (or cancel) a password reset. The person then sets a new one
     // themselves — nobody, including an admin, ever sees or types their password.
@@ -710,7 +712,22 @@ async function handler(request) {
                          updated_at = now()
         WHERE username = ${target.username}`;
       if (allow) await sql`DELETE FROM sessions WHERE username = ${target.username}`;
+      if (allow) setupCode = await issueSetupCode(sql, target.username);
+      else await clearSetupCode(sql, target.username);
       sets.push(allow ? 'reset authorised' : 'reset cancelled');
+    }
+
+    /**
+     * A fresh setup code for somebody who still has to set a password —
+     * never set one, or has a reset unlocked. It is shown to the admin once,
+     * to pass on; the old code stops working.
+     */
+    if (body.issueSetupCode && body.allowReset === undefined) {
+      if (target.password_hash && !target.reset_allowed) {
+        return json({ error: 'HAS_PASSWORD' }, 400);
+      }
+      setupCode = await issueSetupCode(sql, target.username);
+      sets.push('setup code issued');
     }
 
     /**
@@ -921,7 +938,7 @@ async function handler(request) {
 
     const [fresh] = await sql`SELECT * FROM users WHERE username = ${target.username}`;
     fresh.departments = await departmentsOf(sql, target.username);
-    return json({ user: directoryRow(fresh, {}, me), did: sets, sheet: sheetResult });
+    return json({ user: directoryRow(fresh, {}, me), did: sets, sheet: sheetResult, setupCode });
   }
 
   /**
@@ -1061,11 +1078,14 @@ async function handler(request) {
       VALUES (${username}, ${nickname}, ${displayName}, ${displayName}, ${position}, ${access},
               ${home}, ${all}, ${unit}, ${Boolean(body.isHead)}, true, true, true, true)`;
     if (!all) await setDepartments(sql, username, departments);
+    // The new account has no password; this code is what lets its owner,
+    // and only its owner, set one.
+    const setupCode = await issueSetupCode(sql, username);
 
     const rows = await everybody(sql);
     const grants = await departmentsByUser(sql);
     return json({
-      ok: true, username,
+      ok: true, username, setupCode,
       users: rows.map((u) => directoryRow(u, grants, me)),
     }, 201);
   }

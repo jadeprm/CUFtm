@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-08b';
+window.STRINGS_VERSION = '2026-12-08c';
 
 window.STRINGS = {
   th: {
@@ -896,6 +896,19 @@ window.STRINGS = {
     errNeedsNumber: 'ต้องมีตัวเลขอย่างน้อย 1 ตัว',
     errTooCommon: 'รหัสผ่านนี้เดาง่ายเกินไป',
     errMismatch: 'รหัสผ่านไม่ตรงกัน',
+    setupCodeLabel: 'รหัสเริ่มใช้งาน',
+    setupCodeHint: 'ขอรหัสจากผู้ดูแลระบบ (Admin หรือ Co-admin) — ใช้ได้ 7 วัน',
+    setupCodeHintMail: 'ขอรหัสจากผู้ดูแลระบบ หรือกดส่งรหัสไปที่อีเมลของคุณ',
+    setupCodeEmail: 'ส่งรหัสไปที่อีเมลของฉัน',
+    setupCodeMailed: 'ส่งรหัส 6 หลักไปที่อีเมลแล้ว ใช้ได้ 10 นาที',
+    errSetupCodeRequired: 'กรุณาใส่รหัสเริ่มใช้งาน',
+    errSetupCodeWrong: 'รหัสเริ่มใช้งานไม่ถูกต้องหรือหมดอายุ ขอรหัสใหม่จากผู้ดูแลระบบ',
+    errHasPassword: 'บัญชีนี้ตั้งรหัสผ่านแล้ว ต้องอนุญาตรีเซ็ตก่อน',
+    setupCodeIssue: 'ออกรหัสเริ่มใช้งาน',
+    setupCodeIssueHint: 'สร้างรหัสใหม่ให้เจ้าของบัญชีใช้ตั้งรหัสผ่าน รหัสเก่าจะใช้ไม่ได้',
+    setupCodeTitle: 'รหัสเริ่มใช้งาน',
+    setupCodeFor: 'รหัสสำหรับ %s — แสดงครั้งเดียว กดที่รหัสเพื่อคัดลอก',
+    setupCodeTell: 'ส่งรหัสนี้ให้เจ้าของบัญชีโดยตรง (ไม่โพสต์ในกลุ่ม) ให้เขาเข้าเว็บ ใส่ชื่อผู้ใช้ แล้วใส่รหัสนี้ตอนตั้งรหัสผ่าน ใช้ได้ 7 วัน',
     errResetNotAuthorised: 'ต้องให้ผู้ดูแลอนุญาตก่อนตั้งรหัสผ่านใหม่',
     errResetPending: 'ผู้ดูแลอนุญาตให้ตั้งรหัสผ่านใหม่แล้ว กรุณาตั้งรหัสผ่าน',
     errCoadminAdmin: 'Co-Admin ไม่สามารถแก้ไขบัญชี Admin ได้',
@@ -2395,6 +2408,9 @@ window.ERROR_KEYS = {
   NEEDS_NUMBER: 'errNeedsNumber',
   TOO_COMMON: 'errTooCommon',
   RESET_NOT_AUTHORISED: 'errResetNotAuthorised',
+  SETUP_CODE_REQUIRED: 'errSetupCodeRequired',
+  SETUP_CODE_WRONG: 'errSetupCodeWrong',
+  HAS_PASSWORD: 'errHasPassword',
   RESET_PENDING: 'errResetPending',
   COADMIN_CANNOT_TOUCH_ADMIN: 'errCoadminAdmin',
   COADMIN_CANNOT_TOUCH_COADMIN: 'errCoadminCoadmin',
