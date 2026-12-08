@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-07a';
+window.STRINGS_VERSION = '2026-12-08a';
 
 window.STRINGS = {
   th: {
@@ -27,6 +27,33 @@ window.STRINGS = {
     navCalendar: 'ปฏิทิน',
     navDesk: 'โต๊ะประธาน',
     navDeskShort: 'โต๊ะประธาน',
+    navSecDesk: 'โต๊ะเลขาประธาน',
+    navSecDeskShort: 'โต๊ะเลขา',
+    secDeskSubtitle: 'จัดการงาน นัดหมาย และเอกสารแทนประธานที่คุณดูแล',
+    secDeskNone: 'คุณยังไม่ได้เป็นเลขาของประธานคนใด ให้แอดมินตั้งที่หน้าจัดการผู้ใช้ (ปุ่ม "ตั้งเป็นเลขาประธาน") หรือให้ประธานเพิ่มคุณจากหน้าโปรไฟล์',
+    secDeskFor: 'โต๊ะเลขา · ดูแล %s',
+    secDeskIntro: 'แยกงานของประธานว่าต้องทำหรือแค่ติดตาม ทวงงาน และจัดการคำขอนัดหมาย บรีฟใช้เมื่อจำเป็นเท่านั้น',
+    deskOwnTitle: 'โต๊ะประธาน · ของฉัน',
+    deskOwnIntro: 'เรื่องที่รอคุณตัดสินใจ เอกสารรอลงนาม งาน และนัดหมายของคุณ',
+    briefNewOptional: 'บรีฟ (ถ้าต้องการ)',
+    secTabTasks: 'งานของประธาน',
+    secTabBriefs: 'บรีฟ (ไม่บังคับ)',
+    deskTabDecide: 'รอตัดสินใจ',
+    secBriefOptionalHint: 'ไม่ต้องทำบรีฟทุกเรื่อง ใช้เฉพาะเรื่องที่ต้องให้ประธานเลือกทางเลือก บรีฟที่เลขาเขียนเองจะส่งถึงประธานทันทีโดยไม่ต้องคัดกรองซ้ำ',
+    kindDo: 'ต้องทำ',
+    kindTrack: 'ติดตาม',
+    kindAll: 'ทั้งหมด',
+    kindRow: 'ในรายการของฉัน',
+    kindSwitchHint: 'ต้องทำ = ต้องลงมือเอง · ติดตาม = แค่ตามดูความคืบหน้า',
+    secKindHint: 'กดสลับ "ต้องทำ / ติดตาม" ที่แต่ละงานเพื่อแยกให้ประธาน ประธานจะเห็นการแยกนี้ในหน้างานของตัวเองด้วย',
+    deskKindHint: 'ต้องทำ = งานที่คุณต้องลงมือเอง · ติดตาม = งานที่มอบหมายไปหรือแค่ตามดู',
+    errPrincipalRequired: 'เลือกประธานก่อน',
+    secRoleDefault: 'เลขาประธาน',
+    makeSecretary: 'ตั้งเป็นเลขาประธาน',
+    makeSecretaryHint: 'ให้คนนี้เป็นเลขาของประธานคนใดคนหนึ่ง เพื่อจัดการงานแทน',
+    secOfChip: 'เลขาของ %s',
+    userOnlySecretaries: 'เลขาประธาน',
+    errBadMark: 'ค่าการแยกงานไม่ถูกต้อง',
     navProfile: 'โปรไฟล์',
     navAdmin: 'จัดการผู้ใช้',
     signOut: 'ออกจากระบบ',
@@ -2491,6 +2518,7 @@ window.ERROR_KEYS = {
 
   // Chair's Desk, assistants, delegation, nudges & booking approval
   FORBIDDEN_ACT_AS: 'errForbiddenActAs',
+  BAD_MARK: 'errBadMark',
   FORBIDDEN_CHAIR_NOTE: 'errForbiddenChairNote',
   ONLY_PRINCIPAL_CAN_DECIDE: 'errOnlyPrincipalCanDecide',
   NUDGE_COOLDOWN: 'errNudgeCooldown',

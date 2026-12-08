@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-07a';
+  var APP_VERSION = '2026-12-08a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -2302,7 +2302,7 @@
       return sp ? sp.name : t('spaces');
     }
     return t({
-      home: 'navHome', desk: 'navDesk', schedule: 'navSchedule', requests: 'navRequests',
+      home: 'navHome', desk: 'navDesk', secdesk: 'navSecDesk', schedule: 'navSchedule', requests: 'navRequests',
       work: 'navWork', calendar: 'navCalendar', docs: 'navDocs', announce: 'navAnnounce',
       admin: 'navAdmin', profile: 'profile', links: 'navLinks',
       account: 'navAccount', guide: 'navGuide', control: 'navControl',
@@ -2316,6 +2316,7 @@
       return fmtDate(todayIso(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     }
     if (S.page === 'desk') return t('deskSubtitle');
+    if (S.page === 'secdesk') return t('secDeskSubtitle');
     if (S.page === 'work' && S.dept) return deptLabel(S.dept);
     if (S.page === 'space') { var sp = spaceBy(S.spaceId); return sp && sp.description ? sp.description : ''; }
     return '';
@@ -2438,7 +2439,7 @@
     // On a phone, the drawer also carries the pages that have no room in the bar.
     if (isPhone()) {
       // The calendar is in the bar now (it opens my schedule, with the committee calendar a tab away).
-      var pages = [['desk', 'navDesk', 'briefcase'], ['shelf', 'navShelf', 'folder'], ['mail', 'navMail', 'mail'],
+      var pages = [['desk', 'navDesk', 'briefcase'], ['secdesk', 'navSecDesk', 'people', isAssistantAnywhere()], ['shelf', 'navShelf', 'folder'], ['mail', 'navMail', 'mail'],
         ['announce', 'navAnnounce', 'megaphone', S.canManage],
         ['requests', 'navRequests', 'user', S.canApprove],
         ['control', 'navControl', 'gauge', S.canManage],
@@ -2564,6 +2565,7 @@
     $('tab-admin').hidden = !S.canManage;
     $('tab-announce').hidden = !S.canManage;
     $('tab-requests').hidden = !S.canApprove;
+    if ($('tab-secdesk')) $('tab-secdesk').hidden = !isAssistantAnywhere();
     if ($('gate-view')) $('gate-view').hidden = true;
     // The page's own name and a line under it, on the left of the top bar.
     if ($('bar-sub')) $('bar-sub').textContent = pageSub();
@@ -2781,7 +2783,7 @@
       try { history.replaceState(null, '', '#/schedule'); } catch (e) {}
     }
     if (page === 'more') page = S.page || 'home';
-    if (['home', 'desk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
+    if (['home', 'desk', 'secdesk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
       'reports', 'shelf', 'mail', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
     if (page === 'requests' && !S.canApprove) page = 'work';
     if ((page === 'admin' || page === 'announce') && !S.canManage) page = 'work';
@@ -5719,7 +5721,7 @@
                   load();
                   API.documents.list().then(function (fresh) {
                     S.docs = fresh.documents || [];
-                    if (S.page === 'docs' || S.page === 'desk') renderPage();
+                    if (S.page === 'docs' || S.page === 'desk' || S.page === 'secdesk') renderPage();
                   }).catch(function () {});
                 }).catch(function (x) {
                   goBtn.disabled = false;
@@ -6150,7 +6152,8 @@
 
   function drawPage(main) {
     if (S.page === 'home') return pageHome(main);
-    if (S.page === 'desk') return pageDesk(main);
+    if (S.page === 'desk') return pageDesk(main, 'own');
+    if (S.page === 'secdesk') return pageDesk(main, 'sec');
     if (S.page === 'schedule') return pageSchedule(main);
     if (S.page === 'space') return pageSpace(main);
     if (S.page === 'work') return pageTasks(main);
@@ -6234,6 +6237,7 @@
    */
   function isMine(task) {
     if (roleOf(task)) return true;
+    if (task.mark) return true;
     return task.assignees.indexOf(S.user.username) !== -1 ||
       (task.viewers || []).indexOf(S.user.username) !== -1;
   }
@@ -6259,6 +6263,7 @@
       if (!matchesQuery(task)) return false;
       if (S.who && task.assignees.indexOf(S.who) === -1) return false;
       if (S.role && (roleOf(task) || 'none') !== S.role) return false;
+      if (S.kind && kindOf(task) !== S.kind) return false;
       if (S.prio && task.priority !== S.prio) return false;
       if (S.unit && task.unit !== S.unit) return false;
       // My own label, which nobody else's copy of this task carries.
@@ -6589,6 +6594,84 @@
    * Narrow "my tasks" to one kind: the ones that are my job, the ones my
    * department was tagged on, the ones I follow. Each with how many.
    */
+  /**
+   * Do or track: what the task is to this person's own list.
+   *
+   * The server sends `kind` — the person's own choice when they (or their
+   * secretary) made one, else "do" when they are on it by name and "track"
+   * for everything they only follow, handed out, or see through a desk.
+   */
+  function kindOf(task) {
+    if (task.kind === 'do' || task.kind === 'track') return task.kind;
+    return roleOf(task) === 'named' ? 'do' : 'track';
+  }
+
+  /** Filing a task as do / track for me, or for the principal I work for. */
+  function setTaskKind(task, mark, forWho, done) {
+    var prev = { mark: task.mark, kind: task.kind };
+    task.mark = mark;
+    task.kind = mark || (forWho ? task.kind : (roleOf(task) === 'named' ? 'do' : 'track'));
+    if (done) done();
+    return API.tasks.mark({ id: task.id, mark: mark, for: forWho || undefined }).then(function (d) {
+      task.mark = d.mark || '';
+      task.kind = d.kind || task.kind;
+      if (!forWho || forWho === S.user.username) {
+        (S.tasks || []).forEach(function (x) { if (x.id === task.id) { x.mark = task.mark; x.kind = task.kind; } });
+      }
+      if (done) done();
+    }).catch(function (err) {
+      task.mark = prev.mark; task.kind = prev.kind;
+      if (done) done();
+      alert(errText(err.code));
+    });
+  }
+
+  /**
+   * A chip only when the card would otherwise mislead: something I am named
+   * on that I filed as "track", or something I only follow that I filed as
+   * "do". The role badge already says the ordinary case.
+   */
+  function kindChip(task) {
+    var k = kindOf(task), r = roleOf(task);
+    if (k === 'track' && r === 'named') return h('span', { class: 'kind-chip track', text: t('kindTrack') });
+    if (k === 'do' && r !== 'named') return h('span', { class: 'kind-chip do', text: t('kindDo') });
+    return null;
+  }
+
+  /** Redraw the page behind an open modal without stealing focus from it. */
+  function renderPageSoft() {
+    if (S.page === 'work' || S.page === 'home' || S.page === 'space') {
+      try { renderPage(); } catch (e) {}
+    }
+  }
+
+  /** The do / track switch for one task: a two-button seg. */
+  function kindSwitch(task, forWho, done) {
+    var cur = kindOf(task);
+    return h('div', { class: 'seg kind-switch', title: t('kindSwitchHint') }, [['do', 'kindDo'], ['track', 'kindTrack']].map(function (p) {
+      return h('button', {
+        type: 'button', class: cur === p[0] ? 'on' : '', text: t(p[1]),
+        onclick: function (e) {
+          e.stopPropagation();
+          if (kindOf(task) === p[0]) return;
+          setTaskKind(task, p[0], forWho, done);
+        },
+      });
+    }));
+  }
+
+  /** ทั้งหมด / ต้องทำ / ติดตาม over the list, each with how many. */
+  function kindSeg(mineOnly) {
+    var base = S.tasks.filter(function (x) { return !mineOnly || isMine(x) || x.mark; });
+    var n = function (k) { return base.filter(function (x) { return kindOf(x) === k; }).length; };
+    return h('div', { class: 'seg kind-seg' }, [['', 'kindAll', base.length], ['do', 'kindDo', n('do')], ['track', 'kindTrack', n('track')]].map(function (c) {
+      return h('button', {
+        type: 'button', class: (S.kind || '') === c[0] ? 'on' : '', 'data-kind': c[0] || 'all',
+        onclick: function () { S.kind = c[0]; renderPage(); },
+      }, [t(c[1]), h('span', { class: 'n', text: String(c[2]) })]);
+    }));
+  }
+
   function roleSeg(mineOnly) {
     var base = S.tasks.filter(function (x) { return !mineOnly || isMine(x); });
     var n = function (role) { return base.filter(function (x) { return (roleOf(x) || 'none') === role; }).length; };
@@ -6697,11 +6780,12 @@
     if (!phone) {
       var roleTabs = roleSeg(mineOnly);
       roleTabs.className = 'ph-roles role-tabs';
-      main.appendChild(roleTabs);
+      main.appendChild(h('div', { class: 'work-kind-row' }, [kindSeg(mineOnly), roleTabs]));
     }
 
     var pool = S.tasks.filter(function (x) {
       if (S.role && (roleOf(x) || 'none') !== S.role) return false;
+      if (S.kind && kindOf(x) !== S.kind) return false;
       return !mineOnly || isMine(x);
     });
     var counts = {
@@ -6781,6 +6865,7 @@
       if (S.phSearch || S.q) {
         main.appendChild(h('div', { class: 'ph-search' }, [searchBox]));
       }
+      main.appendChild(kindSeg(mineOnly));
       var roles = roleSeg(mineOnly);
       roles.className = 'ph-roles';
       main.appendChild(roles);
@@ -7240,6 +7325,7 @@
          * a list mixing all three read as though it were all one kind.
          */
         roleBadge(task),
+        kindChip(task),
         behalfBadge(task.onBehalfOf),
         // The code first, small and grey: something to quote, not to read.
         task.code ? h('span', { class: 't-code', text: task.code }) : null,
@@ -8129,6 +8215,13 @@
         // What it is to me, first — see roleBadge.
         roleBadge(task) ? vRow(t('roleYours'), h('span', {}, [roleBadge(task),
           h('small', { class: 'role-why', text: t((task.myRole === 'part' ? 'rolePart' : ROLE_KEYS[roleOf(task)]) + 'Hint') })])) : null,
+        // Do it, or only keep track of it — my own call, kept in my list.
+        (function () {
+          var slot = h('span', { class: 'kind-slot' });
+          function paint() { clear(slot); slot.appendChild(kindSwitch(task, null, function () { paint(); renderPageSoft(); })); }
+          paint();
+          return vRow(t('kindRow'), slot);
+        })(),
         // Folds to a row of faces on a phone when it is a crowd — see peopleList.
         vRow(t('roleNamedPeople'), doing.length
           ? peopleList(doing)
@@ -11999,7 +12092,10 @@
         // The labels are for a phone, where each row becomes a card and the
         // column headings are gone — see .tablewrap in phone.css.
         h('td', { dataset: { label: t('accessLevel') } }, [accessLevelCell(u, blocked)]),
-        h('td', { dataset: { label: t('position') }, text: u.position || '—' }),
+        h('td', { dataset: { label: t('position') } }, [
+          h('span', { text: u.position || '—' }),
+          S.canManage ? h('div', { class: 'sec-of', 'data-sec-of': u.username }) : null,
+        ].filter(Boolean)),
         h('td', { dataset: { label: t('deptAccess') } }, [deptCell]),
         h('td', { dataset: { label: t('isHead') }, style: 'text-align:center' }, [headCb]),
         status.length
@@ -12016,6 +12112,15 @@
               class: 'btn sm', text: t('renameUser'),
               onclick: function () { openRename(u); },
             }),
+            (S.canManage && u.active && !u.suspended) ? h('button', {
+              class: 'btn sm', text: t('makeSecretary'), title: t('makeSecretaryHint'),
+              onclick: function () {
+                openAssistantModal({
+                  allowPickPrincipal: true, assistant: u.username,
+                  onSaved: function () { say('ok', t('assistantSaved')); renderPage(); },
+                });
+              },
+            }) : null,
             /**
              * People with a verified email reset their own password by code.
              * The admin switch stays only for those who have none, who
@@ -12085,7 +12190,8 @@
       })));
     var statePick = h('select', { onchange: filterUsers }, [h('option', { value: '', text: t('allStates') })]
       .concat([['active', 'userOnlyActive'], ['head', 'userOnlyHeads'], ['nopassword', 'userNoPassword'],
-        ['reset', 'pendingReset'], ['suspended', 'suspended'], ['inactive', 'inactive']].map(function (pair) {
+        ['reset', 'pendingReset'], ['suspended', 'suspended'], ['inactive', 'inactive'],
+        ['secretary', 'userOnlySecretaries']].map(function (pair) {
         return h('option', { value: pair[0], selected: pair[0] === S.userFilter.state, text: t(pair[1]) });
       })));
     var count = h('small', { class: 'user-count' });
@@ -12107,6 +12213,36 @@
     if (S.canManage) orgSection(main, say);
     if (S.canManage) groupSection(main, say);
     if (S.canManage) assistantsSection(main, say);
+
+    /**
+     * "เลขาประธานของ …" under the position, for everyone who is somebody's
+     * secretary — filled in once the links arrive, so the table draws at once.
+     */
+    if (S.canManage) {
+      API.users.assistants({ all: 1 }).then(function (d) {
+        var by = {};
+        (d.links || []).forEach(function (l) {
+          if (l.active === false) return;
+          (by[l.assistant] = by[l.assistant] || []).push(l);
+        });
+        document.querySelectorAll('[data-sec-of]').forEach(function (el) {
+          var mine = by[el.getAttribute('data-sec-of')] || [];
+          clear(el);
+          mine.forEach(function (l) {
+            el.appendChild(h('button', {
+              type: 'button', class: 'chip sec-chip',
+              title: t('assistantEdit'),
+              text: t('secOfChip').replace('%s', l.principalName || nameOf(l.principal)),
+              onclick: function () {
+                openAssistantModal({ existing: l, onSaved: function () { say('ok', t('assistantSaved')); renderPage(); } });
+              },
+            }));
+          });
+          var tr = el.closest('tr');
+          if (tr && mine.length) tr.dataset.state = (tr.dataset.state + ' secretary').trim();
+        });
+      }).catch(function () {});
+    }
 
     /**
      * The access level — Admin, Co-Admin or Editor.
@@ -16272,7 +16408,7 @@
   function fieldOf(label, node, hint) {
     return h('div', { class: 'field' }, [h('label', { text: label }), node, hint ? h('small', { class: 'field-hint', text: hint }) : null]);
   }
-  function refreshSchedule() { S.schedLoaded = null; if (S.page === 'schedule' || S.page === 'home' || S.page === 'desk') renderPage(); }
+  function refreshSchedule() { S.schedLoaded = null; if (S.page === 'schedule' || S.page === 'home' || S.page === 'desk' || S.page === 'secdesk') renderPage(); }
 
   function openAppointment(appt, preset) {
     if (appt) {
@@ -19762,6 +19898,11 @@
     });
   }
 
+  /** Is this person anybody's secretary right now? Shows โต๊ะเลขาประธาน. */
+  function isAssistantAnywhere() {
+    return assistingFor(null).length > 0;
+  }
+
   function hasAssistantScope(principal, scope) {
     if (!principal || !S.user) return false;
     if (principal === S.user.username) return true;
@@ -19834,15 +19975,16 @@
     var existing = opts.existing || null;
     var activeUsers = (S.users || []).filter(function (u) { return u.active && !u.suspended; });
 
-    var principalVal = existing ? existing.principal : (opts.principal || (S.user && S.user.username) || '');
+    var principalVal = existing ? existing.principal : (opts.principal || (opts.assistant ? '' : (S.user && S.user.username)) || '');
     var principalSel = opts.allowPickPrincipal && !existing
-      ? h('select', {}, activeUsers.map(function (u) {
-          return h('option', {
-            value: u.username,
-            text: u.displayName + (u.position ? ' · ' + u.position : ''),
-            selected: u.username === principalVal,
-          });
-        }))
+      ? h('select', {}, [h('option', { value: '', text: '— ' + t('assistantPrincipalPick') + ' —' })].concat(
+          activeUsers.filter(function (u) { return u.username !== opts.assistant; }).map(function (u) {
+            return h('option', {
+              value: u.username,
+              text: u.displayName + (u.position ? ' · ' + u.position : ''),
+              selected: u.username === principalVal,
+            });
+          })))
       : null;
 
     var assistantSel = existing
@@ -19850,10 +19992,11 @@
       : h('select', {}, [h('option', { value: '', text: '— ' + t('assistantPick') + ' —' })].concat(
           groupedPeopleOptions(activeUsers)
         ));
+    if (!existing && opts.assistant) assistantSel.value = opts.assistant;
 
     var roleIn = h('input', {
       type: 'text', maxlength: '120',
-      value: existing ? (existing.roleLabel || '') : '',
+      value: existing ? (existing.roleLabel || '') : t('secRoleDefault'),
       placeholder: t('assistantRoleHint'),
     });
     var noteIn = h('textarea', { rows: '2', maxlength: '500' });
@@ -19886,6 +20029,7 @@
       onclick: function () {
         var pName = principalSel ? principalSel.value : principalVal;
         var aName = existing ? existing.assistant : assistantSel.value;
+        if (!pName) { err.hidden = false; err.textContent = t('errPrincipalRequired'); return; }
         if (!aName) { err.hidden = false; err.textContent = t('errAssistantRequired'); return; }
         if (aName === pName) { err.hidden = false; err.textContent = t('errSelfAssistant'); return; }
         err.hidden = true;
@@ -19964,7 +20108,7 @@
           ]),
           h('button', {
             type: 'button', class: 'btn sm', text: t('openDesk'),
-            onclick: function () { S.deskPrincipal = a.principal; location.hash = '#/desk'; },
+            onclick: function () { S.deskPrincipal = a.principal; location.hash = '#/secdesk'; },
           }),
         ]));
       });
@@ -20061,11 +20205,12 @@
         onclick: function () {
           openAssistantModal({
             allowPickPrincipal: true,
-            onSaved: function () { say(t('assistantSaved'), 'ok'); load(); },
+            onSaved: function () { say('ok', t('assistantSaved')); load(); },
           });
         },
       }),
     ]));
+    sec.id = 'admin-assistants';
     sec.appendChild(h('p', { class: 'hint', text: t('adminAssistantsHelp') }));
     sec.appendChild(listBox);
     main.appendChild(sec);
@@ -20101,7 +20246,7 @@
                 onclick: function () {
                   openAssistantModal({
                     existing: row,
-                    onSaved: function () { say(t('assistantSaved'), 'ok'); load(); },
+                    onSaved: function () { say('ok', t('assistantSaved')); load(); },
                   });
                 },
               }),
@@ -20111,8 +20256,8 @@
                   if (!confirm(t('assistantRemoveAsk').replace('%s', nameOf(row.assistant)))) return;
                   API.users.removeAssistant({ principal: row.principal, assistant: row.assistant })
                     .then(function () { return refreshAuthUser(); })
-                    .then(function () { say(t('assistantRemoved'), 'ok'); load(); })
-                    .catch(function (err) { say(errText(err.code), 'err'); });
+                    .then(function () { say('ok', t('assistantRemoved')); load(); })
+                    .catch(function (err) { say('err', errText(err.code)); });
                 },
               }),
             ]),
@@ -20603,8 +20748,22 @@
     ], [h('button', { type: 'button', class: 'btn primary', text: t('save'), onclick: function () { submit(false); } })]);
   }
 
-  function pageDesk(main) {
+  /**
+   * Two pages, one engine.
+   *
+   *   own (#/desk)    — โต๊ะประธาน: the principal's own desk. Decide briefs,
+   *                     see today, the tasks, the bookings. No switcher.
+   *   sec (#/secdesk) — โต๊ะเลขาประธาน: the secretary's desk, for each
+   *                     principal they were made secretary to. Sort the
+   *                     principal's work, chase it, handle bookings; briefs
+   *                     are there when wanted, never a required step.
+   */
+  function pageDesk(main, mode) {
+    mode = mode === 'sec' ? 'sec' : 'own';
+    var TABK = mode === 'sec' ? 'secTab' : 'deskTab';
+    if (!S[TABK]) S[TABK] = 'today';
     main.classList.add('wide');
+    main.classList.add('desk-mode-' + mode);
     var shell = h('div', { class: 'desk-shell' });
     main.appendChild(shell);
     var statusNotice = h('div', { class: 'notice ok', hidden: true });
@@ -20618,7 +20777,26 @@
 
     API.desk.targets().then(function (tgtData) {
       clear(shell);
-      var targets = tgtData.targets || [];
+      var allTargets = tgtData.targets || [];
+      var targets = allTargets.filter(function (tg) { return mode === 'sec' ? !tg.isSelf : tg.isSelf; });
+      var hasSecTargets = allTargets.some(function (tg) { return !tg.isSelf; });
+
+      // A secretary who is nobody's principal lands on their own desk from a
+      // notification link: send them to the secretary desk instead.
+      if (mode === 'own' && !targets.length && hasSecTargets) {
+        location.replace('#/secdesk');
+        return;
+      }
+      if (mode === 'sec' && !targets.length) {
+        shell.appendChild(h('div', { class: 'desk-mode-banner sec' }, [
+          h('span', { class: 'desk-mode-ic' }, [icon('people')]),
+          h('div', {}, [
+            h('h2', { text: t('navSecDesk') }),
+            h('p', { class: 'hint', text: t('secDeskNone') }),
+          ]),
+        ]));
+        return;
+      }
       var principals = tgtData.principals || [];
       var briefFilter = 'all';
       var taskFilter = 'open';
@@ -20860,8 +21038,21 @@
       }
       var activeTarget = targets.filter(function (tg) { return tg.username === S.deskPrincipal; })[0] || targets[0];
 
+      shell.appendChild(h('div', { class: 'desk-mode-banner ' + mode }, [
+        h('span', { class: 'desk-mode-ic' }, [icon(mode === 'sec' ? 'people' : 'briefcase')]),
+        h('div', { class: 'grow' }, [
+          h('h2', { text: mode === 'sec'
+            ? t('secDeskFor').replace('%s', activeTarget.name || nameOf(activeTarget.username))
+            : t('deskOwnTitle') }),
+          h('p', { class: 'hint', text: t(mode === 'sec' ? 'secDeskIntro' : 'deskOwnIntro') }),
+        ]),
+        mode === 'own' && hasSecTargets ? h('a', { class: 'btn sm', href: '#/secdesk', text: t('navSecDesk') + ' \u203a' }) : null,
+        mode === 'sec' && allTargets.some(function (tg) { return tg.isSelf; })
+          ? h('a', { class: 'btn sm', href: '#/desk', text: t('navDesk') + ' \u203a' }) : null,
+      ].filter(Boolean)));
+
       shell.appendChild(h('div', { class: 'desk-head' }, [
-        h('div', { class: 'desk-switcher' }, targets.map(function (tg) {
+        (mode === 'own' || targets.length < 2) ? h('span') : h('div', { class: 'desk-switcher' }, targets.map(function (tg) {
           return h('button', {
             type: 'button',
             class: 'desk-switcher-btn' + (tg.username === activeTarget.username ? ' on' : ''),
@@ -20879,11 +21070,11 @@
           ].filter(Boolean));
         })),
         h('span', { class: 'grow' }),
-        h('button', {
-          type: 'button', class: 'btn primary sm', text: '+ ' + t('briefNew'),
+        mode === 'sec' ? h('button', {
+          type: 'button', class: 'btn sm', text: '+ ' + t('briefNewOptional'),
           onclick: function () { openNewBriefModal(activeTarget.username); },
-        }),
-      ]));
+        }) : null,
+      ].filter(Boolean)));
 
       if (!activeTarget.isSelf) {
         shell.appendChild(renderActAsBar(activeTarget.username, function () {
@@ -20914,7 +21105,7 @@
         ].forEach(function (item) {
           kpiBox.appendChild(h('button', {
             type: 'button', class: 'desk-kpi', style: '--k:' + item[4],
-            onclick: function () { S.deskTab = item[3]; drawTabs(ov); drawTabContent(ov); },
+            onclick: function () { S[TABK] = item[3]; drawTabs(ov); drawTabContent(ov); },
           }, [
             h('span', { class: 'desk-kpi-ic' }, [icon(item[0])]),
             h('span', { class: 'desk-kpi-tx' }, [
@@ -20926,18 +21117,24 @@
 
         function drawTabs() {
           clear(tabBar);
-          var tabs = [
+          var tabs = mode === 'sec' ? [
             ['today', 'deskTabToday', null],
-            ['briefs', 'deskTabBriefs', (ov.briefs || []).length],
-            ['tasks', 'deskTabTasks', ov.taskCounts ? ov.taskCounts.open : null],
-            ['weekly', 'deskTabWeekly', null],
+            ['tasks', 'secTabTasks', ov.taskCounts ? ov.taskCounts.open : null],
             ['bookings', 'deskTabBookings', (ov.bookingRequests || []).length],
+            ['weekly', 'deskTabWeekly', null],
+            ['briefs', 'secTabBriefs', (ov.briefs || []).length],
+          ] : [
+            ['today', 'deskTabToday', null],
+            ['briefs', 'deskTabDecide', (ov.briefs || []).length],
+            ['tasks', 'deskTabTasks', ov.taskCounts ? ov.taskCounts.open : null],
+            ['bookings', 'deskTabBookings', (ov.bookingRequests || []).length],
+            ['weekly', 'deskTabWeekly', null],
           ];
           tabs.forEach(function (tb) {
             tabBar.appendChild(h('button', {
               type: 'button',
-              class: 'desk-tab' + (S.deskTab === tb[0] ? ' on' : ''),
-              onclick: function () { S.deskTab = tb[0]; drawTabs(); drawTabContent(ov); },
+              class: 'desk-tab' + (S[TABK] === tb[0] ? ' on' : ''),
+              onclick: function () { S[TABK] = tb[0]; drawTabs(); drawTabContent(ov); },
             }, [
               h('span', { text: t(tb[1]) }),
               tb[2] !== null ? h('span', { class: 'n', text: String(tb[2]) }) : null,
@@ -20949,7 +21146,7 @@
           clear(tabBody);
           var sc = data.scopes || {};
 
-          if (S.deskTab === 'today') {
+          if (S[TABK] === 'today') {
             var grid = h('div', { class: 'desk-grid' });
 
             var apptsCard = h('section', { class: 'card' }, [
@@ -21089,7 +21286,7 @@
             return;
           }
 
-          if (S.deskTab === 'briefs') {
+          if (S[TABK] === 'briefs') {
             if (!sc.briefs) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
             var fSeg = h('div', { class: 'seg wrap' }, [
               ['all', 'briefFilterAll'], ['triage', 'briefStatus_triage'],
@@ -21104,8 +21301,9 @@
             tabBody.appendChild(h('div', { class: 'desk-head' }, [
               fSeg,
               h('span', { class: 'grow' }),
-              h('button', { type: 'button', class: 'btn sm primary', text: '+ ' + t('briefNew'), onclick: function () { openNewBriefModal(activeTarget.username); } }),
-            ]));
+              mode === 'sec' ? h('button', { type: 'button', class: 'btn sm primary', text: '+ ' + t('briefNew'), onclick: function () { openNewBriefModal(activeTarget.username); } }) : null,
+            ].filter(Boolean)));
+            if (mode === 'sec') tabBody.appendChild(h('p', { class: 'hint', text: t('secBriefOptionalHint') }));
             var briefsListEl = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
             tabBody.appendChild(briefsListEl);
 
@@ -21120,7 +21318,7 @@
                   var list = d.briefs || [];
                   if (!list.length) { briefsListEl.appendChild(h('p', { class: 'muted-line', text: t('briefEmpty') })); return; }
                   list.forEach(function (b) {
-                    briefsListEl.appendChild(renderBriefCard(b, { inDesk: true, allowTriage: true }));
+                    briefsListEl.appendChild(renderBriefCard(b, { inDesk: true, allowTriage: mode === 'sec' }));
                   });
                 }).catch(function () { clear(briefsListEl); briefsListEl.appendChild(h('p', { class: 'muted-line', text: t('errOffline') })); });
             }
@@ -21128,7 +21326,7 @@
             return;
           }
 
-          if (S.deskTab === 'tasks') {
+          if (S[TABK] === 'tasks') {
             if (!sc.tasks && !sc.viewAll) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
             var viewAllCb = (activeTarget.isSelf || sc.viewAll) ? h('input', {
               type: 'checkbox', checked: Boolean(S.deskViewAll),
@@ -21143,11 +21341,27 @@
                 onclick: function () { taskFilter = p[0]; drawDeskTasks(); },
               });
             }));
+            S.deskKind = S.deskKind || 'do';
+            var kSeg = h('div', { class: 'seg kind-seg' });
+            function drawKindSeg() {
+              clear(kSeg);
+              [['do', 'kindDo'], ['track', 'kindTrack'], ['all', 'kindAll']].forEach(function (p) {
+                var n = fetchedTasks.filter(function (tk) {
+                  return tk.status !== 'done' && (p[0] === 'all' || kindOf(tk) === p[0]);
+                }).length;
+                kSeg.appendChild(h('button', {
+                  type: 'button', class: S.deskKind === p[0] ? 'on' : '',
+                  onclick: function () { S.deskKind = p[0]; drawDeskTasks(); },
+                }, [t(p[1]), h('span', { class: 'n', text: String(n) })]));
+              });
+            }
             tabBody.appendChild(h('div', { class: 'desk-head' }, [
-              tSeg,
+              kSeg,
               h('span', { class: 'grow' }),
               viewAllCb ? h('label', { class: 'inline-check' }, [viewAllCb, t('deskViewAllToggle')]) : null,
             ].filter(Boolean)));
+            tabBody.appendChild(h('p', { class: 'hint', style: 'margin:0', text: t(mode === 'sec' ? 'secKindHint' : 'deskKindHint') }));
+            tabBody.appendChild(h('div', { class: 'desk-head' }, [tSeg]));
             var deskTasksList = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);
             tabBody.appendChild(deskTasksList);
 
@@ -21158,9 +21372,11 @@
                 b.classList.toggle('on', keys[i] === taskFilter);
               });
               clear(deskTasksList);
+              drawKindSeg();
               var today = todayIso();
               var plus7 = addDays(today, 7);
               var filtered = fetchedTasks.filter(function (tk) {
+                if (S.deskKind !== 'all' && kindOf(tk) !== S.deskKind) return false;
                 if (taskFilter === 'done') return tk.status === 'done';
                 if (taskFilter === 'open') return tk.status !== 'done';
                 if (taskFilter === 'overdue') return tk.status !== 'done' && tk.dueDate && tk.dueDate < today;
@@ -21178,6 +21394,7 @@
                     ].filter(Boolean)),
                     h('small', { text: (tk.dueDate ? fmtDate(tk.dueDate) : t('noDue')) + ' · ' + statusLabel(tk.status) + (tk.department ? ' · ' + deptLabel(tk.department) : '') }),
                   ]),
+                  kindSwitch(tk, activeTarget.username, drawDeskTasks),
                   tk.status !== 'done' ? h('button', {
                     type: 'button', class: 'btn sm nudge-btn',
                     onclick: function () { openNudgeModal(tk, activeTarget.username); },
@@ -21192,7 +21409,7 @@
             return;
           }
 
-          if (S.deskTab === 'weekly') {
+          if (S[TABK] === 'weekly') {
             if (!sc.tasks && !sc.viewAll) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
             tabBody.appendChild(h('p', { class: 'muted-line', text: t('loading') }));
             API.desk.weekly(activeTarget.username, S.deskViewAll ? { viewAll: 1 } : {}).then(function (d) {
@@ -21262,7 +21479,7 @@
             return;
           }
 
-          if (S.deskTab === 'bookings') {
+          if (S[TABK] === 'bookings') {
             if (!sc.schedule) { tabBody.appendChild(h('p', { class: 'muted-line', text: t('deskScopeDenied') })); return; }
             tabBody.appendChild(h('h4', { style: 'margin:0', text: t('bookingQueueTitle') }));
             var bkList = h('div', { class: 'desk-section-list' }, [h('p', { class: 'muted-line', text: t('loading') })]);

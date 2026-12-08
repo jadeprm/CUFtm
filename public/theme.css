@@ -3034,3 +3034,50 @@ input:focus, select:focus, textarea:focus, .work-find input.search:focus {
   .assistant-scope-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+
+/* ---- 2026-12-08: โต๊ะประธาน vs โต๊ะเลขาประธาน, ต้องทำ / ติดตาม ---------- */
+body[data-page="secdesk"] { --page: var(--f-teal); }
+:root[data-theme="dark"] body[data-page="secdesk"] { --page: var(--f-teal); }
+
+.desk-mode-banner {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px 16px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--mode) 35%, var(--line));
+  background: linear-gradient(100deg, color-mix(in srgb, var(--mode) 13%, var(--surface)), color-mix(in srgb, var(--mode) 4%, var(--surface)));
+}
+.desk-mode-banner.own { --mode: var(--f-berry); }
+.desk-mode-banner.sec { --mode: var(--f-teal); }
+.desk-mode-banner h2 { margin: 0; font-size: 18px; color: color-mix(in srgb, var(--mode) 70%, var(--ink)); }
+.desk-mode-banner .hint { margin: 2px 0 0; }
+.desk-mode-banner .grow { flex: 1; min-width: 0; }
+.desk-mode-ic {
+  flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px;
+  background: color-mix(in srgb, var(--mode) 18%, var(--surface)); color: var(--mode);
+}
+.desk-mode-ic svg { width: 22px; height: 22px; }
+
+.work-kind-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.work-kind-row .role-tabs { margin: 2px 0 10px; }
+.kind-seg { margin: 2px 0 10px; }
+.kind-seg .n { margin-left: 5px; font-size: 12px; opacity: .7; }
+.kind-seg button.on[data-kind="do"] { color: var(--f-berry); }
+.kind-seg button.on[data-kind="track"] { color: var(--done); }
+.kind-switch { flex: none; }
+.kind-switch button { font-size: 12.5px; padding: 3px 9px; }
+.kind-chip {
+  display: inline-block; font-size: 11.5px; line-height: 1.5; padding: 0 7px; margin-right: 4px;
+  border-radius: 999px; border: 1px solid var(--line); vertical-align: 1px; font-weight: 600;
+}
+.kind-chip.do { color: var(--f-berry); border-color: color-mix(in srgb, var(--f-berry) 40%, var(--line)); }
+.kind-chip.track { color: var(--done); border-color: color-mix(in srgb, var(--done) 40%, var(--line)); }
+.sec-of { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.sec-chip {
+  cursor: pointer; font-size: 11.5px;
+  color: color-mix(in srgb, var(--f-teal) 70%, var(--ink));
+  border-color: color-mix(in srgb, var(--f-teal) 40%, var(--line));
+  background: color-mix(in srgb, var(--f-teal) 9%, var(--surface));
+}
+@media (max-width: 720px) {
+  .desk-mode-banner { flex-wrap: wrap; }
+  .desk-item-row .kind-switch { order: 3; }
+}

@@ -216,6 +216,36 @@ async function myTags(sql, me) {
 const withTags = (tasks, by) =>
   tasks.map((task) => ({ ...task, tags: (by.get(task.id) || []).slice().sort() }));
 
+/**
+ * Do it, or just keep track of it.
+ *
+ * Everyone's list mixes the two: work that is theirs to do, and work they
+ * handed out, were tagged to follow, or reach through a secretary's desk.
+ * By default a task is "do" when the person is on it by name or holds a
+ * piece of it, and "track" otherwise; the person — or their secretary,
+ * sorting the principal's list — can override that per task.
+ */
+const MARKS = ['do', 'track'];
+
+async function marksOf(sql, username) {
+  const rows = await sql`SELECT task_id, mark FROM task_marks WHERE username = ${username}`;
+  return new Map(rows.map((r) => [r.task_id, r.mark]));
+}
+
+export function defaultKind(task, username) {
+  if (!username) return 'track';
+  if ((task.assignees || []).includes(username)) return 'do';
+  if (task.assignee === username) return 'do';
+  if ((task.parts || []).some((p) => p?.assignee === username)) return 'do';
+  return 'track';
+}
+
+const withKinds = (tasks, whose, marks) =>
+  tasks.map((task) => {
+    const mark = marks.get(task.id) || '';
+    return { ...task, mark, kind: mark || defaultKind(task, whose) };
+  });
+
 /** Stamps each task with what this person is allowed to do to it. */
 export const withRights = (me, tasks) =>
   tasks.map((task) => ({
@@ -458,9 +488,10 @@ async function ownerTask(sql, me, taskId) {
 const reply = async (sql, me, id) => {
   const all = await assembled(sql);
   const tagged = await myTags(sql, me);
+  const marks = await marksOf(sql, me.username);
   return json({
-    task: withTags(withRights(me, all.filter((t) => t.id === id)), tagged)[0],
-    tasks: withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged),
+    task: withKinds(withTags(withRights(me, all.filter((t) => t.id === id)), tagged), me.username, marks)[0],
+    tasks: withKinds(withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged), me.username, marks),
   });
 };
 
@@ -915,11 +946,43 @@ async function handler(request) {
         if (targetFor && !allowViewAll) return involvesPrincipal(task, targetFor);
         return true;
       });
+      const whose = targetFor || me.username;
+      const marks = await marksOf(sql, whose);
       return json({
-        tasks: withTags(withRights(me, visible), tagged),
+        tasks: withKinds(withTags(withRights(me, visible), tagged), whose, marks),
+        marksFor: whose,
         seesEverything: seesEverything(me),
         myDepartments: [...accessSet(me)],
       });
+    }
+
+    /**
+     * Filing a task as "do" or "track" — for myself, or for a principal whose
+     * tasks I manage as their secretary (the tasks scope). An empty mark goes
+     * back to the default.
+     */
+    if (action === 'mark' && request.method === 'POST') {
+      const body = await request.json().catch(() => ({}));
+      const id = clean(body.id ?? url.searchParams.get('id'), 64);
+      const mark = clean(body.mark, 10);
+      const forWho = clean(body.for ?? url.searchParams.get('for'), 64) || me.username;
+      if (!id) return json({ error: 'NOTHING_TO_DO' }, 400);
+      if (mark && !MARKS.includes(mark)) return json({ error: 'BAD_MARK' }, 400);
+      if (forWho !== me.username && !actsForOrSelf(me, forWho, 'tasks')) {
+        return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
+      }
+      const [task] = (await assembled(sql)).filter((t) => t.id === id);
+      if (!task) return json({ error: 'NO_SUCH_TASK' }, 404);
+      if (!canSeeTask(me, task)) return json({ error: 'NOT_ALLOWED' }, 403);
+      if (mark) {
+        await sql`INSERT INTO task_marks (task_id, username, mark, set_by)
+                  VALUES (${id}, ${forWho}, ${mark}, ${me.username})
+                  ON CONFLICT (task_id, username)
+                  DO UPDATE SET mark = EXCLUDED.mark, set_by = EXCLUDED.set_by, updated_at = now()`;
+      } else {
+        await sql`DELETE FROM task_marks WHERE task_id = ${id} AND username = ${forWho}`;
+      }
+      return json({ ok: true, id, for: forWho, mark, kind: mark || defaultKind(task, forWho) });
     }
 
     /**
@@ -1126,9 +1189,10 @@ async function handler(request) {
       const createdTask = all.find((t) => t.id === id);
       if (createdTask) await syncTaskForLinkedAssignees(sql, createdTask).catch(() => {});
       const tagged = await myTags(sql, me);
+      const marks = await marksOf(sql, me.username);
       return json({
-        task: withTags(withRights(me, all.filter((t) => t.id === id)), tagged)[0],
-        tasks: withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged),
+        task: withKinds(withTags(withRights(me, all.filter((t) => t.id === id)), tagged), me.username, marks)[0],
+        tasks: withKinds(withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged), me.username, marks),
       }, 201);
     }
 
@@ -1342,9 +1406,10 @@ async function handler(request) {
         }).catch(() => {});
       }
       const tagged = await myTags(sql, me);
+      const marks = await marksOf(sql, me.username);
       return json({
-        task: withTags(withRights(me, all.filter((t) => t.id === id)), tagged)[0],
-        tasks: withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged),
+        task: withKinds(withTags(withRights(me, all.filter((t) => t.id === id)), tagged), me.username, marks)[0],
+        tasks: withKinds(withTags(withRights(me, all.filter((x) => canSeeTask(me, x))), tagged), me.username, marks),
       });
     }
 
@@ -1366,8 +1431,8 @@ async function handler(request) {
       await sql`DELETE FROM tasks WHERE id = ${id}`;
       await sql`DELETE FROM reminders_sent WHERE task_id = ${id}`;
       return json({ ok: true,
-        tasks: withTags(withRights(me, (await assembled(sql)).filter((x) => canSeeTask(me, x))),
-          await myTags(sql, me)) });
+        tasks: withKinds(withTags(withRights(me, (await assembled(sql)).filter((x) => canSeeTask(me, x))),
+          await myTags(sql, me)), me.username, await marksOf(sql, me.username)) });
     }
 
     return json({ error: 'METHOD' }, 405);

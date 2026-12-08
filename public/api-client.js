@@ -105,7 +105,7 @@
   /* ---------- domain service clients ------------------------------------- */
 
   var FairAPI = {
-    version: '2026-12-07a',
+    version: '2026-12-08a',
     url: resolveUrl,
     qs: qs,
     request: request,
@@ -154,6 +154,7 @@
       remove: function (id) { return request('/api/tasks' + qs({ id: id }), { method: 'DELETE' }); },
       nudge: function (payload) { return request('/api/tasks?do=nudge', { method: 'POST', body: payload }); },
       nudges: function (id) { return request('/api/tasks' + qs({ do: 'nudges', id: id })); },
+      mark: function (payload) { return request('/api/tasks?do=mark', { method: 'POST', body: payload }); },
     },
 
     spaces: {

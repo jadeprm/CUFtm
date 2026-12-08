@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-07a';
+window.STRINGS_EN_VERSION = '2026-12-08a';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -18,6 +18,33 @@ Object.assign(window.STRINGS, {
     navCalendar: 'Calendar',
     navDesk: "Chair's Desk",
     navDeskShort: 'Desk',
+    navSecDesk: 'Secretary desk',
+    navSecDeskShort: 'Sec. desk',
+    secDeskSubtitle: 'Handle work, bookings and documents for the chairs you assist',
+    secDeskNone: 'You are not a secretary to anyone yet. An admin can set it on the user management page (Make secretary), or the chair can add you from their profile.',
+    secDeskFor: 'Secretary desk · for %s',
+    secDeskIntro: 'Sort the chair\'s work into to-do and tracking, chase it, and handle booking requests. Briefs only when needed.',
+    deskOwnTitle: 'Chair\'s desk · mine',
+    deskOwnIntro: 'What waits for your decision, documents to sign, your work and appointments',
+    briefNewOptional: 'Brief (optional)',
+    secTabTasks: 'Chair\'s work',
+    secTabBriefs: 'Briefs (optional)',
+    deskTabDecide: 'To decide',
+    secBriefOptionalHint: 'Not every matter needs a brief — use one only when the chair must pick between options. A brief you write yourself goes straight to the chair, no second triage.',
+    kindDo: 'To do',
+    kindTrack: 'Tracking',
+    kindAll: 'All',
+    kindRow: 'In my list',
+    kindSwitchHint: 'To do = you do it yourself · Tracking = just follow progress',
+    secKindHint: 'Flip To do / Tracking on each task to sort the chair\'s list. The chair sees the same split on their own work page.',
+    deskKindHint: 'To do = work you do yourself · Tracking = work you handed out or only follow',
+    errPrincipalRequired: 'Pick the chair first',
+    secRoleDefault: 'Chair\'s secretary',
+    makeSecretary: 'Make secretary',
+    makeSecretaryHint: 'Make this person a chair\'s secretary, to handle their work',
+    secOfChip: 'Secretary to %s',
+    userOnlySecretaries: 'Secretaries',
+    errBadMark: 'Invalid to-do/tracking value',
     navProfile: 'Profile',
     navAdmin: 'Users',
     signOut: 'Sign out',

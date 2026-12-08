@@ -10999,6 +10999,79 @@ ok('brief:decide postback by principal records decision in DB with polite confir
   && briefAfterPrincipalPostback?.chosen_option === 'opt1',
   `reply="${acceptReply}" chosen=${briefAfterPrincipalPostback?.chosen_option}`);
 
+// ===========================================================================
+head('140. Secretary desk: briefs optional, do / track marks on tasks');
+
+// Ploy (member) is Jade's secretary with briefs + tasks scopes (set above).
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'POST', as: 'member',
+  body: { principal: 'Jade_Pres', title: 'เรื่องที่เลขาเขียนเอง', summary: 'ไม่ต้องคัดกรองซ้ำ' },
+});
+ok('a brief written by the principal\'s own secretary goes straight to ready',
+  r.status === 201 && r.data.brief?.status === 'ready', JSON.stringify(r.data.brief?.status));
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'POST', as: 'content',
+  body: { principal: 'Ikkew_HeadOper1', title: 'ถึงประธานที่ไม่มีเลขา' },
+});
+ok('a brief to a principal with no secretary on briefs skips triage',
+  r.status === 201 && r.data.brief?.status === 'ready', JSON.stringify(r.data.brief?.status));
+
+r = await call(notifApi, '/api/notifications?do=desk-brief', {
+  method: 'POST', as: 'content',
+  body: { principal: 'Jade_Pres', title: 'จากฝ่ายถึงประธานที่มีเลขา' },
+});
+const waitingBriefId = r.data.brief?.id;
+ok('a brief from staff to a principal with a secretary still waits in triage',
+  r.status === 201 && r.data.brief?.status === 'triage');
+r = await call(notifApi, '/api/notifications?do=desk-decide', {
+  method: 'POST', as: 'admin', body: { id: waitingBriefId, decisionNote: 'ตัดสินใจเลย' },
+});
+ok('...and the principal may decide it without waiting for triage',
+  r.status === 200 && r.data.brief?.status === 'decided', JSON.stringify(r.data));
+
+const markTask = (await call(tasksApi, '/api/tasks', {
+  method: 'POST', as: 'admin',
+  body: { title: 'งานทดสอบติดตาม', assignees: ['Kungking_HeadCon'], dueDate: todayIsoForTest() },
+})).data.task;
+ok('task for the mark tests was created', Boolean(markTask?.id), JSON.stringify(markTask || {}).slice(0, 200));
+
+let jadeList = (await call(tasksApi, '/api/tasks', { as: 'admin' })).data.tasks;
+let jadeView = jadeList.find((x) => x.id === markTask.id);
+ok('a task I handed out (not named on) defaults to "track"', jadeView?.kind === 'track' && jadeView?.mark === '');
+let kungView = (await call(tasksApi, '/api/tasks', { as: 'content' })).data.tasks.find((x) => x.id === markTask.id);
+ok('...and to "do" for the person named on it', kungView?.kind === 'do');
+
+r = await call(tasksApi, '/api/tasks?do=mark', {
+  method: 'POST', as: 'member', body: { id: markTask.id, for: 'Jade_Pres', mark: 'do' },
+});
+ok('the secretary files the principal\'s task as "do"', r.status === 200 && r.data.kind === 'do' && r.data.for === 'Jade_Pres');
+jadeView = (await call(tasksApi, '/api/tasks', { as: 'admin' })).data.tasks.find((x) => x.id === markTask.id);
+ok('...the principal sees it as "do" on their own list', jadeView?.kind === 'do' && jadeView?.mark === 'do');
+r = await call(tasksApi, '/api/tasks?for=Jade_Pres', { as: 'member' });
+ok('...and the secretary\'s desk view of the principal shows the same',
+  r.data.marksFor === 'Jade_Pres' && r.data.tasks.find((x) => x.id === markTask.id)?.kind === 'do');
+kungView = (await call(tasksApi, '/api/tasks', { as: 'content' })).data.tasks.find((x) => x.id === markTask.id);
+ok('...while another person\'s list is untouched', kungView?.kind === 'do' && kungView?.mark === '');
+
+r = await call(tasksApi, '/api/tasks?do=mark', {
+  method: 'POST', as: 'oper', body: { id: markTask.id, for: 'Jade_Pres', mark: 'track' },
+});
+ok('somebody who is not the secretary cannot sort the principal\'s list', r.status === 403 && r.data.error === 'FORBIDDEN_ACT_AS');
+r = await call(tasksApi, '/api/tasks?do=mark', {
+  method: 'POST', as: 'content', body: { id: markTask.id, mark: 'maybe' },
+});
+ok('a mark other than do / track is refused', r.status === 400 && r.data.error === 'BAD_MARK');
+r = await call(tasksApi, '/api/tasks?do=mark', {
+  method: 'POST', as: 'content', body: { id: markTask.id, mark: 'track' },
+});
+ok('the named person files their own task as "track"', r.status === 200 && r.data.kind === 'track');
+r = await call(tasksApi, '/api/tasks?do=mark', {
+  method: 'POST', as: 'admin', body: { id: markTask.id, mark: '' },
+});
+jadeView = (await call(tasksApi, '/api/tasks', { as: 'admin' })).data.tasks.find((x) => x.id === markTask.id);
+ok('an empty mark goes back to the default', r.status === 200 && jadeView?.kind === 'track' && jadeView?.mark === '');
+
 setMailDriver(null);
 if (keepCron !== undefined) process.env.CRON_SECRET = keepCron;
 
