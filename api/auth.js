@@ -6,13 +6,13 @@ import {
   currentUser, departmentsOf, hashPassword, verifyPassword, passwordProblem,
   newToken, sessionCookie, sessionExpiry,
   checkLoginRateLimit, recordFailedLogin, clearFailedLogins,
-  setupCodeMatches, clearSetupCode, normalizeSetupCode,
 } from '../lib/auth.js';
 import { assistingForUser, listAssistantsForPrincipal } from '../lib/assistants.js';
 import { emailEnforced, mailConfigured } from '../lib/mail.js';
 import {
   issueCode, checkCode, bindEmail, cleanEmail, EMAIL_SHAPE, startRegistration,
   resendRegistrationCode, verifyRegistration, approversFor,
+  startClaim, inviteInfo, acceptInvite,
 } from '../lib/signup.js';
 import { DEPARTMENTS, unitsOf } from '../lib/departments.js';
 import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
@@ -293,7 +293,7 @@ async function handler(request) {
   if (action === 'check') {
     const [u] = await sql`
       SELECT username, display_name, sheet_name, avatar, password_hash, reset_allowed,
-             (email IS NOT NULL AND email <> '' AND email_verified_at IS NOT NULL) AS has_email
+             (SELECT 1 FROM registrations r WHERE r.claim_of = users.username AND r.status = 'pending' LIMIT 1) AS claim_pending
       FROM users WHERE lower(username) = ${username.toLowerCase()}
         AND active = true AND suspended = false`;
 
@@ -314,27 +314,22 @@ async function handler(request) {
       displayName: u.display_name || u.sheet_name,
       avatar: safeAvatar,
       needsSetup: !u.password_hash || u.reset_allowed,
-      // Setting that first password takes a code: one from an admin, or, for
-      // somebody with a proved address, one sent there.
-      canEmailCode: Boolean((!u.password_hash || u.reset_allowed) && u.has_email && mailConfigured()),
+      // Already asked to start using this account, and waiting for approval.
+      claimPending: Boolean(u.claim_pending),
     });
   }
 
-  /**
-   * Mailing a setup code to the address on the account. Answers the same
-   * whatever happens, so it says nothing about who has an address.
-   */
-  if (action === 'setup-send') {
-    const [u] = await sql`
-      SELECT username, email, password_hash, reset_allowed FROM users
-      WHERE lower(username) = ${username.toLowerCase()}
-        AND active = true AND suspended = false
-        AND email IS NOT NULL AND email <> '' AND email_verified_at IS NOT NULL`;
-    if (u && (!u.password_hash || u.reset_allowed) && mailConfigured()) {
-      const sent = await issueCode(sql, { purpose: 'setup', subject: u.username, email: cleanEmail(u.email) });
-      if (!sent.ok && sent.error === 'CODE_TOO_SOON') return json({ error: 'CODE_TOO_SOON', wait: sent.wait }, 429);
-    }
-    return json({ ok: true });
+  // ---- an invitation link, opened ----------------------------------------
+  if (action === 'invite-info') {
+    const { status, ...rest } = await inviteInfo(sql, body.token);
+    return json(rest, status);
+  }
+  if (action === 'invite-accept') {
+    const { status, session, ...rest } = await acceptInvite(sql, body.token, String(body.password ?? ''));
+    if (!session) return json(rest, status);
+    const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${rest.username}`;
+    await hydrateUser(sql, fresh);
+    return json({ user: publicUser(fresh) }, 200, { 'set-cookie': sessionCookie(session) });
   }
 
   if (action === 'setup') {
@@ -355,47 +350,14 @@ async function handler(request) {
     }
 
     /**
-     * Knowing the username is not enough: the person also brings the setup
-     * code an admin gave them, or the one mailed to their proved address.
-     * Wrong codes count against the same limit as wrong passwords.
+     * Knowing the username is not enough to set the password. The person adds
+     * an address, proves it with a mailed code (register-verify, as for a new
+     * sign-up), and the account opens once their ฝ่าย's head or secretary, or
+     * an admin or co-admin, approves. Somebody an admin invited uses the link
+     * in their invitation instead and needs nobody's approval.
      */
-    const rate = await checkLoginRateLimit(sql, u.username);
-    if (!rate.allowed) {
-      return json({ error: 'TOO_MANY_ATTEMPTS', retryAfter: rate.retryAfter }, 429,
-        { 'retry-after': String(rate.retryAfter) });
-    }
-    const givenCode = String(body.code ?? '').trim();
-    if (!normalizeSetupCode(givenCode)) return json({ error: 'SETUP_CODE_REQUIRED' }, 400);
-    let codeOk = setupCodeMatches(u, givenCode);
-    if (!codeOk && u.email && u.email_verified_at && /^\d{6}$/.test(givenCode.replace(/\s/g, ''))) {
-      const res = await checkCode(sql, {
-        purpose: 'setup', subject: u.username, email: cleanEmail(u.email), code: givenCode.replace(/\s/g, ''),
-      });
-      codeOk = res.ok;
-    }
-    if (!codeOk) {
-      await recordFailedLogin(sql, u.username);
-      return json({ error: 'SETUP_CODE_WRONG' }, 403);
-    }
-
-    const { hash, salt } = await hashPassword(password);
-    await sql`
-      UPDATE users SET password_hash = ${hash}, password_salt = ${salt},
-                       reset_allowed = false, reset_allowed_by = NULL, updated_at = now()
-      WHERE username = ${u.username}`;
-
-    // Any older session elsewhere is invalidated by a password change.
-    await sql`DELETE FROM sessions WHERE username = ${u.username}`;
-    await clearSetupCode(sql, u.username);
-    await clearFailedLogins(sql, u.username);
-
-    const token = newToken();
-    await sql`INSERT INTO sessions (token, username, expires_at)
-              VALUES (${token}, ${u.username}, ${sessionExpiry()})`;
-
-    const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${u.username}`;
-    await hydrateUser(sql, fresh);
-    return json({ user: publicUser(fresh) }, 200, { 'set-cookie': sessionCookie(token) });
+    const { status, ...rest } = await startClaim(sql, u, { email: body.email, password });
+    return json(rest, status);
   }
 
   if (action === 'login') {

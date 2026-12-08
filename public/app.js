@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-08c';
+  var APP_VERSION = '2026-12-08d';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -840,12 +840,15 @@
     $('auth-register').hidden = authState.mode !== 'ask';
     $('auth-forgot').textContent = t('forgotTitle');
     $('field-confirm').hidden = !setup;
-    $('field-setup-code').hidden = !setup;
-    $('setup-code-mail').hidden = !(setup && known && known.canEmailCode);
-    $('setup-code-hint').textContent = setup
-      ? (known && known.canEmailCode ? t('setupCodeHintMail') : t('setupCodeHint'))
-      : '';
+    $('field-claim-email').hidden = !setup;
     $('pw-rules').textContent = setup ? t('pwRules') : '';
+    /**
+     * The same button is "ถัดไป" and then "เข้าสู่ระบบ". The page-wide guard
+     * against double presses must not swallow the second step: somebody whose
+     * browser fills the password presses it again well inside its 1.2 s.
+     */
+    delete $('auth-submit').dataset.pressedAt;
+    $('auth-submit').classList.remove('pressed');
     $('auth-submit').textContent = authState.mode === 'ask' ? t('continue')
       : setup ? t('savePassword') : t('signIn');
 
@@ -862,7 +865,7 @@
       if (known.avatar) av.appendChild(h('img', { src: known.avatar, alt: '' }));
       else av.textContent = initials(known.displayName || authState.username);
       $('auth-help').textContent = setup
-        ? (known.resetAuthorised ? t('resetHelp') : t('firstTimeHelp'))
+        ? (known.claimPending ? t('claimPendingHelp') : known.resetAuthorised ? t('resetHelp') : t('claimHelp'))
         : '';
       $('in-password').setAttribute('autocomplete', setup ? 'new-password' : 'current-password');
     }
@@ -895,13 +898,26 @@
 
     if (setup) {
       if (password !== $('in-confirm').value) { showAuthNotice(t('errMismatch')); return; }
-      var setupCode = $('in-setup-code').value.trim();
-      if (!setupCode) { showAuthNotice(t('errSetupCodeRequired')); $('in-setup-code').focus(); return; }
-      api('/api/auth?do=setup', { method: 'POST', body: { username: authState.username, password: password, code: setupCode } })
-        .then(function (data) {
-          S.user = data.user; S.lang = data.user.lang || S.lang;
-          if (data.user.theme) applyTheme(data.user.theme);
-          afterSignIn();
+      var claimEmail = $('in-claim-email').value.trim();
+      if (!claimEmail) { showAuthNotice(t('errAccountEmail')); $('in-claim-email').focus(); return; }
+      /**
+       * Asking to start using an account that has no password yet: prove the
+       * address with a code, then wait for the ฝ่าย's head or an admin to
+       * approve — the same road as a new sign-up. (Somebody an admin invited
+       * has a link in their mail that skips all this.)
+       */
+      api('/api/auth?do=setup', { method: 'POST', body: { username: authState.username, password: password, email: claimEmail } })
+        .then(function (d) {
+          var back = h('button', { type: 'button', class: 'link', text: t('regBackToSignIn'), onclick: function () {
+            authState.mode = 'ask'; authState.known = null; renderAuth();
+          } });
+          showGate([codeStep({
+            title: t('claimCodeTitle'), sent: t('regCodeSent').replace('%s', claimEmail.toLowerCase()),
+            resendUrl: '/api/auth?do=register-resend', resendBody: function () { return { id: d.id }; },
+            verifyUrl: '/api/auth?do=register-verify', verifyBody: function (c) { return { id: d.id, code: c }; },
+            done: function () { showGate([h('h1', { text: t('regWait') }), h('p', { class: 'hint', text: t('claimWaitBody') }), back]); },
+            extra: [back],
+          })]);
         })
         .catch(function (err) { showAuthNotice(errText(err.code)); });
     } else {
@@ -926,17 +942,8 @@
 
   $('auth-back').addEventListener('click', function () {
     authState.mode = 'ask'; authState.known = null;
-    $('in-password').value = ''; $('in-confirm').value = ''; $('in-setup-code').value = '';
+    $('in-password').value = ''; $('in-confirm').value = ''; $('in-claim-email').value = '';
     showAuthNotice(''); renderAuth();
-  });
-  /** A first-password code by mail, for somebody whose address is proved. */
-  $('setup-code-mail').addEventListener('click', function () {
-    var btn = $('setup-code-mail');
-    btn.disabled = true;
-    api('/api/auth?do=setup-send', { method: 'POST', body: { username: authState.username } })
-      .then(function () { showAuthNotice(t('setupCodeMailed'), 'ok'); })
-      .catch(function (err) { showAuthNotice(errText(err.code)); })
-      .then(function () { setTimeout(function () { btn.disabled = false; }, 45000); });
   });
   $('auth-forgot').addEventListener('click', function () { renderForgot(); });
 
@@ -1338,6 +1345,7 @@
           }
           list.appendChild(h('div', { class: 'card req-card' }, [
             h('strong', { text: r.nickname + ' · ' + r.fullName }),
+            r.claim ? h('span', { class: 'chip', text: t('reqClaimChip') }) : null,
             h('div', { class: 'hint', text: r.username + ' · ' + r.email }),
             h('div', { text: r.position + ' · ' + deptLabel(r.department) + (r.unit ? ' / ' + r.unit : '') }),
             h('div', { class: 'hint', text: t('reqNamed') + ': ' + r.approvers.join(', ') }),
@@ -1994,7 +2002,7 @@
   function publicRouteNow() {
     var signMatch = (location.pathname || '').match(/^\/sign\/([A-Za-z0-9_-]{16,128})\/?$/);
     if (signMatch) return ['', 'sign', signMatch[1]];
-    return (location.hash || '').match(/^#\/(book|unbook)\/([A-Za-z0-9_-]{16,64})$/);
+    return (location.hash || '').match(/^#\/(book|unbook|invite)\/([A-Za-z0-9_-]{16,64})$/);
   }
 
   function openPublicRoute() {
@@ -2003,9 +2011,51 @@
     ensureLang(S.lang, function () {
       if (route[1] === 'sign') renderExternalSign(route[2]);
       else if (route[1] === 'book') renderPublicBooking(route[2]);
+      else if (route[1] === 'invite') renderInvite(route[2]);
       else renderGuestCancel(route[2]);
     });
     return true;
+  }
+
+  /**
+   * #/invite/<token> — the link in an invitation an admin's "add member"
+   * sent. Choosing a password here is all it takes: the admin already said
+   * yes, and opening the mail proved the address.
+   */
+  function renderInvite(token) {
+    var n = gateNotice();
+    var pw = h('input', { type: 'password', autocomplete: 'new-password' });
+    var pw2 = h('input', { type: 'password', autocomplete: 'new-password' });
+    var go = h('button', { type: 'submit', class: 'btn primary', text: t('savePassword') });
+    var toSignIn = h('button', { type: 'button', class: 'link', text: t('regBackToSignIn'), onclick: function () {
+      try { history.replaceState(null, '', location.pathname + '?enter=1'); } catch (e) {}
+      location.reload();
+    } });
+    showGate([h('p', { class: 'hint', text: t('loading') })]);
+    api('/api/auth?do=invite-info', { method: 'POST', body: { token: token } }).then(function (d) {
+      showGate([h('form', { onsubmit: function (e) {
+        e.preventDefault();
+        if (pw.value !== pw2.value) { gateSay(n, t('errMismatch')); return; }
+        go.disabled = true;
+        api('/api/auth?do=invite-accept', { method: 'POST', body: { token: token, password: pw.value } })
+          .then(function (r) {
+            try { history.replaceState(null, '', location.pathname + '#/'); } catch (e) {}
+            S.user = r.user; S.lang = r.user.lang || S.lang;
+            if (r.user.theme) applyTheme(r.user.theme);
+            afterSignIn();
+          })
+          .catch(function (err) { go.disabled = false; gateSay(n, errText(err.code)); });
+      } }, [
+        h('h1', { text: t('inviteTitle') }),
+        h('p', { class: 'hint', text: t('inviteIntro').replace('%s', d.displayName).replace('%u', d.username) }),
+        n,
+        field(t('password'), pw), field(t('confirmPassword'), pw2),
+        h('p', { class: 'hint', text: t('pwRules') }),
+        go, toSignIn,
+      ])]);
+    }).catch(function (err) {
+      showGate([h('h1', { text: t('inviteTitle') }), h('div', { class: 'notice err', text: errText(err.code) }), toSignIn]);
+    });
   }
 
   /** #/unbook/<token> — the link in the visitor's confirmation email. */
@@ -2320,7 +2370,7 @@
     return t({
       home: 'navHome', desk: 'navDesk', secdesk: 'navSecDesk', schedule: 'navSchedule', requests: 'navRequests',
       work: 'navWork', calendar: 'navCalendar', docs: 'navDocs', announce: 'navAnnounce',
-      admin: 'navAdmin', profile: 'profile', links: 'navLinks',
+      admin: 'navAdmin', org: 'navOrg', profile: 'profile', links: 'navLinks',
       account: 'navAccount', guide: 'navGuide', control: 'navControl',
       reports: 'navReports', shelf: 'navShelf', mail: 'navMail',
     }[S.page] || 'navWork');
@@ -2459,7 +2509,7 @@
         ['announce', 'navAnnounce', 'megaphone', S.canManage],
         ['requests', 'navRequests', 'user', S.canApprove],
         ['control', 'navControl', 'gauge', S.canManage],
-        ['admin', 'navAdmin', 'people', S.canManage], ['profile', 'profile', 'user'],
+        ['admin', 'navAdmin', 'people', S.canManage], ['org', 'navOrg', 'people', S.canManage], ['profile', 'profile', 'user'],
         ['account', 'navAccount', 'key'], ['guide', 'navGuide', 'book'],
         ['links', 'navLinks', 'link'], ['reports', 'navReports', 'bug']];
       box.appendChild(h('div', { class: 'sb-drawer-nav' }, pages.filter(function (p) {
@@ -2579,6 +2629,7 @@
     if ($('nav-grp-admin')) $('nav-grp-admin').hidden = !(S.canManage || S.canApprove);
     $('tab-control').hidden = !S.canManage;
     $('tab-admin').hidden = !S.canManage;
+    if ($('tab-org')) $('tab-org').hidden = !S.canManage;
     $('tab-announce').hidden = !S.canManage;
     $('tab-requests').hidden = !S.canApprove;
     if ($('tab-secdesk')) $('tab-secdesk').hidden = !isAssistantAnywhere();
@@ -2799,13 +2850,13 @@
       try { history.replaceState(null, '', '#/schedule'); } catch (e) {}
     }
     if (page === 'more') page = S.page || 'home';
-    if (['home', 'desk', 'secdesk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'announce',
+    if (['home', 'desk', 'secdesk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'org', 'announce',
       'reports', 'shelf', 'mail', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
     if (page === 'requests' && !S.canApprove) page = 'work';
-    if ((page === 'admin' || page === 'announce') && !S.canManage) page = 'work';
+    if ((page === 'admin' || page === 'org' || page === 'announce') && !S.canManage) page = 'work';
     // Leaving the admin page drops whatever it was last saying, so coming back
     // to it tomorrow does not reopen with yesterday's message.
-    if (page !== 'admin') S.adminNotice = null;
+    if (page !== 'admin' && page !== 'org') S.adminNotice = null;
     // Going somewhere closes whatever was hanging off the top bar. A profile
     // menu left open over the page you just navigated to is a menu the person
     // has to dismiss before they can read anything.
@@ -3512,6 +3563,19 @@
       onChange();
     });
 
+    /** Copies one box onto every other page of the letter, once each. */
+    function mirrorMark(st, src) {
+      st.marks = st.marks || [];
+      for (var p = 1; p <= pages; p++) {
+        if (p === src.page) continue;
+        var exists = st.marks.some(function (m) {
+          return m.page === p && (m.kind || 'signature') === (src.kind || 'signature') &&
+            Math.abs(m.x - src.x) < 0.01 && Math.abs(m.y - src.y) < 0.01;
+        });
+        if (!exists) st.marks.push({ page: p, x: src.x, y: src.y, w: src.w, h: src.h, kind: src.kind || 'signature' });
+      }
+    }
+
     function paintSelBar() {
       ensureSelectedValid();
       clear(selBar);
@@ -3526,16 +3590,16 @@
         selBar.appendChild(h('button', {
           type: 'button', class: 'btn sm', text: t('docDupAllPages'),
           onclick: function () {
-            for (var p = 1; p <= pages; p++) {
-              if (p === mk.page) continue;
-              var exists = (st.marks || []).some(function (m) {
-                return m.page === p && (m.kind || 'signature') === (mk.kind || 'signature') &&
-                  Math.abs(m.x - mk.x) < 0.01 && Math.abs(m.y - mk.y) < 0.01;
-              });
-              if (!exists) {
-                st.marks.push({ page: p, x: mk.x, y: mk.y, w: mk.w, h: mk.h, kind: mk.kind || 'signature' });
-              }
-            }
+            /**
+             * Everything this signer has on this page — signature, name and
+             * date together — goes onto every other page, and boxes added
+             * afterwards follow (st.everyPage). Copying only the box that
+             * happened to be selected left the name and date on the last
+             * page alone, which is not what "every page" means to anybody.
+             */
+            var here = (st.marks || []).filter(function (m) { return m.page === mk.page; });
+            here.forEach(function (src) { mirrorMark(st, src); });
+            st.everyPage = true;
             refreshAll();
           },
         }));
@@ -3697,6 +3761,7 @@
             };
             activeStep.marks = activeStep.marks || [];
             activeStep.marks.push(mk);
+            if (activeStep.everyPage) mirrorMark(activeStep, mk);
             ghostsByPage[currentPage] = (ghostsByPage[currentPage] || []).filter(function (x) { return x !== g; });
             selected = { step: activeStep, mark: mk };
             refreshAll();
@@ -3835,6 +3900,7 @@
       };
       activeStep.marks = activeStep.marks || [];
       activeStep.marks.push(mk);
+      if (activeStep.everyPage) mirrorMark(activeStep, mk);
       selected = { step: activeStep, mark: mk };
       refreshAll();
     });
@@ -5538,7 +5604,12 @@
             onclick: function () { openPdfViewer(doc, f.kind, label); },
             text: label + size,
           });
-        }).concat(doc.driveUrl ? [h('a', {
+        }).concat(doc.stage !== 'rejected' ? [h('button', {
+          // ประวัติการลงนาม, as its own PDF: no longer stapled to the letter.
+          type: 'button', class: 'chip dept as-btn', title: t('docAuditPdfHint'),
+          onclick: function () { openPdfViewer(doc, 'audit', t('docAuditPdf')); },
+          text: t('docAuditPdf'),
+        })] : []).concat(doc.driveUrl ? [h('a', {
           // Once a finished document has been filed in Drive, that copy is the
           // one that lasts — so the link to it is shown here rather than
           // leaving people to hunt through a folder for it.
@@ -6184,6 +6255,7 @@
     if (S.page === 'shelf') return pageShelf(main);
     if (S.page === 'mail') return pageMail(main);
     if (S.page === 'admin') return pageAdmin(main);
+    if (S.page === 'org') return pageOrg(main);
     if (S.page === 'announce') return pageAnnounce(main);
     if (S.page === 'requests') return pageRequests(main);
     return null;
@@ -9913,6 +9985,7 @@
       { k: 'requests', ic: 'people', title: t('navRequests'), href: '#/requests', need: 'approve' },
       { k: 'announce', ic: 'megaphone', title: t('navAnnounce'), href: '#/announce', need: 'manage' },
       { k: 'admin', ic: 'people', title: t('navAdmin'), href: '#/admin', need: 'manage' },
+      { k: 'org', ic: 'people', title: t('navOrg'), href: '#/org', need: 'manage' },
       { k: 'control', ic: 'gauge', title: t('navControl'), href: '#/control', need: 'manage' },
     ].filter(function (x) {
       if (x.need === 'manage') return S.canManage;
@@ -11782,6 +11855,20 @@
   }
 
   /* ---------- admin ----------------------------------------------------- */
+  /** One failed archive entry, as something an admin can act on. */
+  function driveReasonText(f) {
+    if (!f) return '';
+    var key = {
+      DRIVE_REFUSED: 'driveWhyRefused', DRIVE_UNREACHABLE: 'driveWhyUnreachable',
+      NO_FILE: 'driveWhyNoFile', NOT_CONFIGURED: 'healthDriveOff',
+    }[f.reason] || (String(f.reason || '').indexOf('KEPT_') === 0 ? 'driveWhyKept' : '');
+    var text = key ? t(key) : String(f.reason || '');
+    var detail = String(f.message || '');
+    var m = detail.match(/"message"\s*:\s*"([^"]{1,160})"/);
+    if (m) detail = m[1];
+    return text + (detail ? ' (' + detail.slice(0, 160) + ')' : '');
+  }
+
   function pageAdmin(main) {
     /**
      * The message survives the redraw.
@@ -11806,6 +11893,9 @@
 
     main.appendChild(h('div', { class: 'page-head' }, [
       h('h1', { text: t('adminTitle') }),
+      S.canManage ? h('button', { class: 'btn primary', text: '+ ' + t('orgAddMember'),
+        onclick: function () { openAddMember(say); } }) : null,
+      S.canManage ? h('a', { class: 'btn', href: '#/org', text: t('navOrg') + ' →' }) : null,
     ]));
 
     main.appendChild(notice);
@@ -11898,6 +11988,46 @@
             .replace('%w', String(d.docsWaitingToArchive))
             .replace('%g', String(d.archiveGraceDays)),
         }));
+        /**
+         * What the last sweep said, and a button to run one now. Without
+         * these, "linked for weeks and nothing moved" had no answer on the
+         * page: the hourly run swallowed whatever Drive said back.
+         */
+        var sw = d.driveLastSweep;
+        if (sw && sw.at) {
+          lines.push(h('div', { style: 'color:var(--ink-faint)', text: t('driveSweepLast')
+            .replace('%t', new Date(sw.at).toLocaleString(S.lang === 'th' ? 'th-TH' : 'en-GB'))
+            .replace('%d', String(sw.docs || 0))
+            .replace('%p', String(sw.papers || 0)) }));
+        }
+        if (sw && sw.failed && sw.failed.length) {
+          lines.push(h('div', { style: 'color:var(--danger)', text: '⚠ ' + t('driveSweepFailed')
+            .replace('%n', String(sw.failed.length)) + ' ' + driveReasonText(sw.failed[0]) }));
+        }
+        if (d.driveMayConnect && ((d.docsWaitingToArchive || 0) + (d.papersHere || 0) + (d.docsNotYetPurged || 0) > 0)) {
+          var sweepBtn = h('button', {
+            class: 'btn sm', text: t('driveSweepNow'),
+            onclick: function (e) {
+              e.stopPropagation();
+              sweepBtn.disabled = true;
+              sweepBtn.textContent = t('driveSweeping');
+              api('/api/users?do=drive-sweep', { method: 'POST' })
+                .then(function (r) {
+                  say(r.failed && r.failed.length ? 'err' : 'ok', t('driveSweepDone')
+                    .replace('%d', String(r.docs || 0)).replace('%p', String(r.papers || 0)) +
+                    (r.failed && r.failed.length ? ' — ' + t('driveSweepFailed').replace('%n', String(r.failed.length)) +
+                      ' ' + driveReasonText(r.failed[0]) : ''));
+                  renderPage();
+                })
+                .catch(function (err) {
+                  sweepBtn.disabled = false;
+                  sweepBtn.textContent = t('driveSweepNow');
+                  alert(errText(err.code));
+                });
+            },
+          });
+          lines.push(h('div', { class: 'health-act' }, [sweepBtn]));
+        }
         if (d.driveByButton) {
           lines.push(h('div', { class: 'health-act' }, [
             h('small', { class: 'hint', text: t('driveLinkedBy') +
@@ -12049,6 +12179,7 @@
       if (u.suspended) status.push(h('span', { class: 'chip overdue', text: t('suspended') }));
       if (u.resetAllowed) status.push(h('span', { class: 'chip', text: t('pendingReset') }));
       if (!u.hasPassword && !u.resetAllowed) status.push(h('span', { class: 'chip', text: t('noPassword') }));
+      if (u.invitePending) status.push(h('span', { class: 'chip', text: t('invitePendingChip') }));
 
       var deptCell = accessCell(u, blocked);
 
@@ -12143,8 +12274,8 @@
              * otherwise could never get back in.
              */
             (!u.hasPassword || u.resetAllowed) ? h('button', {
-              class: 'btn sm', text: t('setupCodeIssue'), title: t('setupCodeIssueHint'),
-              onclick: function () { manage(u, { issueSetupCode: true }); },
+              class: 'btn sm', text: u.invitePending ? t('inviteResend') : t('inviteSend'), title: t('inviteSendHint'),
+              onclick: function () { openSendInvite(u); },
             }) : null,
             (u.emailVerified && !u.resetAllowed) ? null : h('button', {
               class: 'btn sm', text: u.resetAllowed ? t('cancelReset') : t('allowReset'),
@@ -12230,8 +12361,6 @@
       ]),
     ]));
 
-    if (S.canManage) orgSection(main, say);
-    if (S.canManage) groupSection(main, say);
     if (S.canManage) assistantsSection(main, say);
 
     /**
@@ -12419,12 +12548,30 @@
         .catch(function (err) { say('err', errText(err.code)); renderPage(); });
     }
 
+    /** The invitation, to the address on file or a corrected one. */
+    function openSendInvite(u) {
+      var mail = h('input', { type: 'email', maxlength: '200', value: u.email || '', placeholder: 'name@example.com' });
+      var v = formModal(t('inviteSend'), [
+        h('p', { class: 'hint', text: t('inviteSendIntro').replace('%s', u.displayName || u.username) }),
+        fieldOf(t('regEmail'), mail),
+      ], [h('button', { class: 'btn primary', text: t('inviteSend'), onclick: function () {
+        if (!mail.value.trim()) { mail.focus(); return; }
+        v.remove();
+        manage(u, { sendInvite: true, email: mail.value.trim() });
+      } })]);
+      mail.focus();
+    }
+
     function manage(target, changes) {
       api('/api/users?do=manage', { method: 'PATCH', body: Object.assign({ username: target.username }, changes) })
         .then(function (data) {
           var i = S.users.findIndex(function (u) { return u.username === data.user.username; });
           if (i !== -1) S.users[i] = data.user;
-          if (data.setupCode) showSetupCode(data.user.username, data.setupCode);
+          if (data.invite) {
+            say(data.invite.ok ? 'ok' : 'warn', data.invite.ok
+              ? t('inviteSent').replace('%s', data.invite.email)
+              : t('inviteNotSent') + ' ' + errText(data.invite.error));
+          }
           // Say what happened to the sheet, every time something was meant to
           // reach it. Silence here is how an admin ends up trusting a change
           // that only exists in one of the two places.
@@ -16414,18 +16561,6 @@
 
   /* ---- appointments ---- */
 
-  /**
-   * The one time an admin sees a setup code: big, copyable, with what to
-   * tell the person. It is not stored anywhere they could read it again.
-   */
-  function showSetupCode(username, code) {
-    formModal(t('setupCodeTitle'), [
-      h('p', { text: t('setupCodeFor').replace('%s', username) }),
-      h('div', { style: 'font-size:1.6rem;letter-spacing:.12em;margin:10px 0' }, [codeChip(code)]),
-      h('p', { class: 'hint', text: t('setupCodeTell') }),
-    ], []);
-  }
-
   function formModal(title, bodyNodes, buttons, opts) {
     var veil = h('div', { class: 'veil' });
     var footer = h('footer', {}, buttons.concat([h('button', { class: 'btn', text: t('close'), onclick: function () { veil.remove(); } })]));
@@ -18258,6 +18393,36 @@
    * in the committee for a month before it existed in here. Neither is a
    * decision anybody outside the committee should be in the middle of.
    */
+  /**
+   * สมาชิกและฝ่าย: adding people, ฝ่าย, หน่วย and groups, on a page of its own.
+   *
+   * They used to sit under the whole user table on the admin page, which on
+   * a committee of four hundred meant scrolling past every row to reach the
+   * one button somebody came for.
+   */
+  function pageOrg(main) {
+    var notice = h('div', { class: 'notice', hidden: true });
+    if (S.adminNotice) {
+      notice.hidden = false;
+      notice.className = 'notice ' + S.adminNotice.kind;
+      notice.textContent = S.adminNotice.text;
+    }
+    var say = function (kind, text) {
+      S.adminNotice = { kind: kind, text: text };
+      notice.hidden = false;
+      notice.className = 'notice ' + kind;
+      notice.textContent = text;
+    };
+    main.appendChild(h('div', { class: 'page-head' }, [
+      h('h1', { text: t('navOrg') }),
+      h('a', { class: 'btn ghost', href: '#/admin', text: '← ' + t('navAdmin') }),
+    ]));
+    main.appendChild(h('p', { class: 'hint', text: t('orgPageSub') }));
+    main.appendChild(notice);
+    orgSection(main, say);
+    groupSection(main, say);
+  }
+
   function orgSection(main, say) {
     var box = h('section', { class: 'org-admin' });
     main.appendChild(box);
@@ -18437,6 +18602,7 @@
     var username = h('input', { type: 'text', maxlength: '64', autocapitalize: 'off', spellcheck: 'false' });
     var displayName = h('input', { type: 'text', maxlength: '120' });
     var position = h('input', { type: 'text', maxlength: '120' });
+    var memberEmail = h('input', { type: 'email', maxlength: '200', autocomplete: 'off', placeholder: 'name@example.com' });
 
     var access = h('select', {}, ['inner', 'unitlead', 'editor', 'coadmin', 'admin']
       .filter(function (lv) { return S.canSetAccess || (lv !== 'admin' && lv !== 'coadmin'); })
@@ -18488,12 +18654,14 @@
         if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username.value.trim())) {
           say2('err', t('errBadUsername')); username.focus(); return;
         }
+        if (!memberEmail.value.trim()) { say2('err', t('errAccountEmail')); memberEmail.focus(); return; }
         saveBtn.disabled = true;
         api('/api/users?do=add', { method: 'POST', body: {
           username: username.value.trim(),
           nickname: nickname.value.trim(),
           displayName: displayName.value.trim(),
           position: position.value.trim(),
+          email: memberEmail.value.trim(),
           access: access.value,
           department: dept.value || null,
           unit: unit.value || null,
@@ -18508,7 +18676,11 @@
              */
             say('ok', t('orgMemberAdded').replace('%s', d.username));
             renderPage();
-            if (d.setupCode) showSetupCode(d.username, d.setupCode);
+            if (d.invite) {
+              say(d.invite.ok ? 'ok' : 'warn', d.invite.ok
+                ? t('inviteSent').replace('%s', d.invite.email)
+                : t('inviteNotSent') + ' ' + errText(d.invite.error));
+            }
           })
           .catch(function (err) {
             saveBtn.disabled = false;
@@ -18531,6 +18703,8 @@
         ]),
         h('div', { class: 'field' }, [h('label', { text: t('displayName') }), displayName]),
         h('div', { class: 'field' }, [h('label', { text: t('position') }), position]),
+        h('div', { class: 'field' }, [h('label', { text: t('regEmail') }), memberEmail,
+          h('small', { class: 'field-hint', text: t('addMemberEmailHint') })]),
         h('div', { class: 'two' }, [
           h('div', { class: 'field' }, [h('label', { text: t('department') }), dept]),
           h('div', { class: 'field' }, [h('label', { text: t('orgUnit') }), unit]),

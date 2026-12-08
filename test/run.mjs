@@ -405,20 +405,28 @@ function makeRequest(path, { method = 'GET', body, as } = {}) {
   });
 }
 /**
- * Setting a first password now takes a setup code. Tests that are about
- * something else get one issued for them, as an admin would; a test that
- * passes `code` (even an empty one) is testing the code itself.
+ * Setting a first password is now a claim (email code, then approval) or an
+ * invitation link. Tests that are about something else still call
+ * ?do=setup with just a username and password; when the server answers that
+ * it needs an email — i.e. everything else checked out — the harness does
+ * what an approved claim would, and signs in.
  */
-async function withSetupCode(path, opts) {
-  if (!/[?&]do=setup(&|$)/.test(path) || !opts.body || 'code' in opts.body) return opts;
-  const { issueSetupCode } = await import('../lib/auth.js');
+async function legacySetup(fn, path, opts, res) {
+  if (!/[?&]do=setup(&|$)/.test(path) || !opts.body || 'email' in opts.body) return null;
+  if (res.status !== 400 || res.data.error !== 'ACCOUNT_EMAIL_REQUIRED') return null;
+  const { hashPassword } = await import('../lib/auth.js');
   const { sql: s2 } = getSql();
-  const [u] = await s2`SELECT username FROM users WHERE lower(username) = ${String(opts.body.username || '').toLowerCase()}`;
-  if (!u) return opts;
-  return { ...opts, body: { ...opts.body, code: await issueSetupCode(s2, u.username) } };
+  const { hash, salt } = await hashPassword(String(opts.body.password));
+  const [u] = await s2`
+    UPDATE users SET password_hash = ${hash}, password_salt = ${salt}, reset_allowed = false,
+                     reset_allowed_by = NULL, setup_code_hash = NULL, setup_code_expires = NULL
+    WHERE lower(username) = ${String(opts.body.username).toLowerCase()} RETURNING username`;
+  await s2`DELETE FROM sessions WHERE username = ${u.username}`;
+  return call(authApi, '/api/auth?do=login', {
+    method: 'POST', body: { username: opts.body.username, password: opts.body.password }, remember: opts.remember,
+  });
 }
 async function call(fn, path, opts = {}) {
-  opts = await withSetupCode(path, opts);
   const res = await fn(makeRequest(path, opts));
   const text = await res.text();
   let data = {};
@@ -428,6 +436,8 @@ async function call(fn, path, opts = {}) {
     const m = setCookie.match(/fair_session=([^;]*)/);
     jar[opts.remember] = m ? m[1] : '';
   }
+  const viaClaim = await legacySetup(fn, path, opts, { status: res.status, data });
+  if (viaClaim) return viaClaim;
   return { status: res.status, data };
 }
 
@@ -533,30 +543,15 @@ r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username
 ok('rejects an obvious password', r.data.error === 'TOO_COMMON');
 
 // Knowing a username is not enough to claim an account that has no password.
-r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: '' } });
-ok('a first password needs a setup code', r.status === 400 && r.data.error === 'SETUP_CODE_REQUIRED', r.data.error);
-r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: 'ABCD-2345' } });
-ok('...and a made-up code is refused', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
-{
-  const { issueSetupCode } = await import('../lib/auth.js');
-  const other = await issueSetupCode(sql, 'Ploy_StaffCon');
-  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: other } });
-  ok('...as is a real code that belongs to somebody else', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
-  await sql`UPDATE users SET setup_code_hash = NULL, setup_code_expires = NULL WHERE username = 'Ploy_StaffCon'`;
-  const mine = await issueSetupCode(sql, 'Jade_Pres');
-  await sql`UPDATE users SET setup_code_expires = now() - interval '1 minute' WHERE username = 'Jade_Pres'`;
-  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', code: mine } });
-  ok('...and so is an expired one', r.status === 403 && r.data.error === 'SETUP_CODE_WRONG', r.data.error);
-  await sql`DELETE FROM login_attempts`;
-}
-r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'Jade_Pres' } });
-ok('check does not offer a mailed code to an account with no address', r.data.canEmailCode === false);
+r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'stolenPw9', email: '' } });
+ok('a first password needs an email', r.status === 400 && r.data.error === 'ACCOUNT_EMAIL_REQUIRED', r.data.error);
+ok('...and nobody was signed in', !r.data.user);
+ok('...and the account still has no password',
+  !(await sql`SELECT password_hash FROM users WHERE username = 'Jade_Pres'`)[0].password_hash);
 
 r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'fairAdmin1' }, remember: 'admin' });
 ok('admin sets their first password and is signed in', r.status === 200 && r.data.user.access === 'admin');
 ok('a session cookie was issued', Boolean(jar.admin));
-ok('the setup code is spent once used',
-  (await sql`SELECT setup_code_hash FROM users WHERE username = 'Jade_Pres'`)[0].setup_code_hash === null);
 
 // THE important one: nobody can overwrite an existing password unasked.
 r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Jade_Pres', password: 'hijacked9' } });
@@ -618,17 +613,7 @@ head('4. Password reset, start to finish');
 r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Kungking_HeadCon', allowReset: true } });
 ok('admin authorises a reset', r.status === 200 && r.data.user.resetAllowed === true);
 ok('it records who authorised it', r.data.user.resetAllowedBy === 'Jade_Pres');
-ok('...and is handed a setup code to pass on', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r.data.setupCode || ''), r.data.setupCode);
-{
-  const handed = r.data.setupCode;
-  const r2 = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Kungking_HeadCon', issueSetupCode: true } });
-  ok('a fresh code can be issued while the reset is open', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r2.data.setupCode || ''));
-  const r3 = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Kungking_HeadCon', password: 'brandNew22', code: handed } });
-  ok('...and the old code stops working', r3.status === 403 && r3.data.error === 'SETUP_CODE_WRONG', r3.data.error);
-  const r4 = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'Jade_Pres', issueSetupCode: true } });
-  ok('no setup code for somebody who already has a password', r4.status === 400 && r4.data.error === 'HAS_PASSWORD', r4.data.error);
-  await sql`DELETE FROM login_attempts`;
-}
+ok('...and with no address on file, nothing is mailed', !r.data.invite);
 
 r = await call(tasksApi, '/api/tasks', { as: 'editor' });
 ok('authorising a reset ends that person’s existing sessions', r.status === 401);
@@ -8807,14 +8792,14 @@ ok('an editor cannot create an account', r.status === 403, r.data.error);
 r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {
   username: 'Erng_MemDecor', nickname: 'เอิง', displayName: 'Erng - Venue Decoration Member',
   position: 'สมาชิกฝ่ายตกแต่งสถานที่', access: 'Member', department: 'content',
-  unit: 'ตกแต่งสถานที่' } });
+  unit: 'ตกแต่งสถานที่', email: 'erng@example.test' } });
 ok('an admin can add somebody the sheet has not caught up with', r.status === 201, r.data.error || '');
 
 const [orgMade] = await sql`SELECT * FROM users WHERE username = 'Erng_MemDecor'`;
 ok('...filed in the right ฝ่าย and หน่วย',
   orgMade.department === 'content' && orgMade.unit === 'ตกแต่งสถานที่', `${orgMade.department}/${orgMade.unit}`);
 ok('...with no password, which is theirs to set', !orgMade.password_hash);
-ok('...and the admin gets the setup code to hand them', /^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(r.data.setupCode || ''));
+ok('...and an invitation is attempted to the address given', Boolean(r.data.invite), JSON.stringify(r.data.invite));
 ok('...and marked as not coming from the sheet', orgMade.off_sheet === true);
 
 r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {
@@ -8827,7 +8812,7 @@ r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', bod
 ok('a username that would not survive a URL is refused', r.data.error === 'BAD_USERNAME', r.data.error);
 
 r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'coadmin', body: {
-  username: 'Sneak_Admin', nickname: 'x', access: 'Admin' } });
+  username: 'Sneak_Admin', nickname: 'x', access: 'Admin', email: 'sneak@example.test' } });
 ok('a co-admin cannot create an admin and become one that way',
   r.status === 403 && r.data.error === 'ONLY_ADMIN_SETS_ACCESS', r.data.error);
 
@@ -9205,7 +9190,7 @@ sheetWrites.length = 0;
 
 r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {
   username: 'Wawa_MemDecor', nickname: 'หว่าหวา', displayName: 'Wawa - Venue Decoration',
-  position: 'สมาชิกฝ่ายตกแต่งสถานที่', access: 'Member', department: 'content' } });
+  position: 'สมาชิกฝ่ายตกแต่งสถานที่', access: 'Member', department: 'content', email: 'wawa@example.test' } });
 ok('adding somebody works', r.status === 201 && r.data.ok === true, r.data.error || '');
 ok('...and writes nothing to any sheet', sheetWrites.length === 0 && r.data.sheet === undefined);
 
@@ -10105,7 +10090,7 @@ ok('...and says so on the page itself', ob.data.canBook === false);
 
 const obSrc = (await import('node:fs')).readFileSync('public/app.js', 'utf8');
 ok('the booking page is drawn before anything asks anybody to sign in',
-  /#\\\/\(book\|unbook\)\\\//.test(obSrc) && /renderPublicBooking/.test(obSrc));
+  /#\\\/\(book\|unbook(\|invite)?\)\\\//.test(obSrc) && /renderPublicBooking/.test(obSrc));
 ok('the profile card offers the switch, with what it means spelt out',
   /publicOfficeBox\(\)/.test(obSrc) && /officePublicSure/.test(obSrc));
 
@@ -11146,6 +11131,95 @@ ok('a สมาชิกฝ่าย cannot set a secretary for themselves', r.s
 
 setMailDriver(null);
 if (keepCron !== undefined) process.env.CRON_SECRET = keepCron;
+
+// ===========================================================================
+head('142. Invitations from "add member", and claiming an account with no password');
+process.env.RESEND_API_KEY = 're_test_key';
+await sql`DELETE FROM login_attempts`;
+await sql`UPDATE users SET email = coalesce(email, 'jade@example.test'), email_verified_at = coalesce(email_verified_at, now()) WHERE username = 'Jade_Pres'`;
+mailSent.length = 0;
+r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {
+  username: 'Invitee_StaffCon', nickname: 'อินวี', access: 'Member', department: 'content' } });
+ok('adding a member needs their email', r.status === 400 && r.data.error === 'ACCOUNT_EMAIL_REQUIRED', r.data.error);
+r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin', body: {
+  username: 'Invitee_StaffCon', nickname: 'อินวี', access: 'Member', department: 'content', email: 'Invitee@Example.test' } });
+ok('with one, the account is made and the invitation mailed',
+  r.status === 201 && r.data.invite?.ok === true && mailSent.at(-1)?.to[0] === 'invitee@example.test', JSON.stringify(r.data.invite));
+const invToken = /#\/invite\/([A-Za-z0-9_-]+)/.exec(mailSent.at(-1)?.text || '')?.[1];
+ok('...carrying a link with a token', Boolean(invToken));
+ok('...of which only a hash is stored',
+  (await sql`SELECT setup_code_hash FROM users WHERE username = 'Invitee_StaffCon'`)[0].setup_code_hash !== invToken);
+r = await call(usersApi, '/api/users', { as: 'admin' });
+ok('the directory shows the invitation is out', r.data.users.find((u) => u.username === 'Invitee_StaffCon')?.invitePending === true);
+r = await call(authApi, '/api/auth?do=invite-info', { method: 'POST', body: { token: invToken } });
+ok('the link knows whose it is', r.status === 200 && r.data.username === 'Invitee_StaffCon');
+r = await call(authApi, '/api/auth?do=invite-info', { method: 'POST', body: { token: 'x'.repeat(32) } });
+ok('a made-up link is refused', r.status === 404 && r.data.error === 'INVITE_EXPIRED');
+r = await call(authApi, '/api/auth?do=invite-accept', { method: 'POST', body: { token: invToken, password: 'short1' } });
+ok('the password rules still apply', r.status === 400 && r.data.error === 'TOO_SHORT');
+r = await call(authApi, '/api/auth?do=invite-accept', { method: 'POST', body: { token: invToken, password: 'inviteePw12' }, remember: 'invitee' });
+ok('choosing a password from the link signs them straight in, no approval',
+  r.status === 200 && r.data.user?.username === 'Invitee_StaffCon' && Boolean(jar.invitee), r.data.error);
+ok('...and the address counts as proved', r.data.user?.emailVerified === true);
+r = await call(authApi, '/api/auth?do=invite-accept', { method: 'POST', body: { token: invToken, password: 'againPw123' } });
+ok('the link works once', r.status === 404 && r.data.error === 'INVITE_EXPIRED');
+
+// Somebody the sheet read in, with no password and no invitation.
+await sql`
+  INSERT INTO users (username, nickname, sheet_name, display_name, position, access, department, active)
+  VALUES ('Claimer_StaffCon', 'เคลม', 'Claimer', 'Claimer', 'สมาชิกฝ่ายเนื้อหา', 'inner', 'content', true)
+  ON CONFLICT (username) DO NOTHING`;
+r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Claimer_StaffCon', password: 'claimerPw12', email: 'not-an-email' } });
+ok('a claim needs a real address', r.status === 400 && r.data.error === 'BAD_EMAIL');
+mailSent.length = 0;
+r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'Claimer_StaffCon', password: 'claimerPw12', email: 'claimer@example.test' }, remember: 'claimer' });
+ok('a claim starts with a code to the address, and no session', r.status === 201 && r.data.id && !jar.claimer && /^\d{6}$/.test(emCode() || ''), JSON.stringify(r.data));
+const claimId = r.data.id;
+r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'Claimer_StaffCon', password: 'claimerPw12' } });
+ok('...and the password does not work yet', r.status !== 200);
+r = await call(authApi, '/api/auth?do=register-verify', { method: 'POST', body: { id: claimId, code: emCode() } });
+ok('the code moves it to waiting for approval', r.status === 200, r.data.error);
+r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'Claimer_StaffCon' } });
+ok('the sign-in page says it is waiting', r.data.claimPending === true && r.data.needsSetup === true);
+r = await call(usersApi, '/api/users?do=registrations', { as: 'admin' });
+ok('it is in the approvers\' queue, marked as an existing account',
+  r.data.requests.some((q) => q.id === claimId && q.claim === true));
+r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'invitee', body: { id: claimId, approve: true } });
+ok('a plain member cannot approve it', r.status === 403);
+r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: claimId, approve: true } });
+ok('an admin approves it', r.status === 200 && r.data.username === 'Claimer_StaffCon', r.data.error);
+const [claimed] = await sql`SELECT password_hash, email, email_verified_at FROM users WHERE username = 'Claimer_StaffCon'`;
+ok('...which sets the password and proved address on the same account',
+  Boolean(claimed.password_hash) && claimed.email === 'claimer@example.test' && Boolean(claimed.email_verified_at));
+ok('...and no second account was made',
+  (await sql`SELECT count(*)::int AS n FROM users WHERE lower(username) = 'claimer_staffcon'`)[0].n === 1);
+r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'Claimer_StaffCon', password: 'claimerPw12' } });
+ok('the chosen password now signs them in', r.status === 200, r.data.error);
+delete process.env.RESEND_API_KEY;
+
+head('143. Drive sweep on demand');
+r = await call(usersApi, '/api/users?do=drive-sweep', { method: 'POST', as: 'member' });
+ok('only somebody who manages accounts may start a sweep', r.status === 403);
+const keptDriveEnv = ['GOOGLE_DRIVE_REFRESH_TOKEN', 'GOOGLE_DRIVE_FOLDER_ID'].map((k) => [k, process.env[k]]);
+for (const [k] of keptDriveEnv) delete process.env[k];
+r = await call(usersApi, '/api/users?do=drive-sweep', { method: 'POST', as: 'admin' });
+for (const [k, v] of keptDriveEnv) if (v !== undefined) process.env[k] = v;
+ok('an admin may: it says Drive is not linked, or runs and writes down how it went',
+  (r.status === 409 && r.data.error === 'DRIVE_NOT_CONFIGURED') ||
+  (r.status === 200 && r.data.at && Array.isArray(r.data.failed) &&
+    (await sql`SELECT 1 FROM meta WHERE key = 'drive_last_sweep'`).length === 1), JSON.stringify(r.data));
+
+head('144. The signing history is its own PDF');
+{
+  const [auditDoc] = await sql`SELECT id FROM documents WHERE stage <> 'rejected' ORDER BY created_at DESC LIMIT 1`;
+  const res = await docsApi(makeRequest(`/api/documents?id=${auditDoc.id}&file=audit`, { as: 'admin' }));
+  const buf = Buffer.from(await res.arrayBuffer());
+  ok('?file=audit gives a PDF of the history', res.status === 200 && buf.subarray(0, 4).toString() === '%PDF', String(res.status));
+  ok('...named as the history, not as the letter',
+    decodeURIComponent(res.headers.get('content-disposition') || '').includes('ประวัติการลงนาม'));
+  const res2 = await docsApi(makeRequest(`/api/documents?id=${auditDoc.id}&file=audit`));
+  ok('...and never to somebody signed out', res2.status === 401, String(res2.status));
+}
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

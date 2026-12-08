@@ -21,7 +21,7 @@ import {
 } from '../lib/assistants.js';
 import {
   stampSignatures, inspectPdf, looksLikePdf, looksLikePng, pngSize, BOX_KINDS,
-  formatThaiDate, sha256Buffer, appendAuditTrail,
+  formatThaiDate, sha256Buffer, buildAuditTrailPdf,
 } from '../lib/pdfsign.js';
 import { sendMail } from '../lib/mail.js';
 import { externalSignEmailHtml } from '../lib/templates.js';
@@ -477,6 +477,32 @@ async function oneDocument(sql, me, id) {
   });
 }
 
+/** ประวัติการลงนาม as a PDF of its own, built from the events as they stand. */
+async function auditTrailFile(sql, doc) {
+  const files = await sql`SELECT kind, sha256 FROM doc_files WHERE doc_id = ${doc.id} AND kind IN ('original', 'signed')`;
+  const evRows = await sql`SELECT * FROM doc_events WHERE doc_id = ${doc.id} ORDER BY at`;
+  const actorUsers = [...new Set(evRows.map((e) => e.username).filter(Boolean))];
+  const profRows = actorUsers.length
+    ? await sql`SELECT username, full_name, display_name FROM users WHERE username = ANY(${actorUsers})`
+    : [];
+  const nameMap = new Map(profRows.map((u) => [u.username, u.full_name || u.display_name || u.username]));
+  return buildAuditTrailPdf({
+    title: doc.title,
+    docNumber: doc.doc_number || '',
+    originalSha256: files.find((f) => f.kind === 'original')?.sha256 || '',
+    signedSha256: files.find((f) => f.kind === 'signed')?.sha256 || '',
+    events: evRows.map((e) => ({
+      at: e.at,
+      kind: e.kind,
+      username: e.username,
+      actor: e.actor || e.username || null,
+      actorLabel: e.username ? (nameMap.get(e.username) || e.username) : (e.actor || 'ระบบ'),
+      detail: e.detail || '',
+      ip: e.ip || '',
+    })),
+  });
+}
+
 async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
   const want = kind === 'signed' ? 'signed' : (kind === 'source' ? 'source' : 'original');
   const [doc] = await sql`SELECT * FROM documents WHERE id = ${id}`;
@@ -487,6 +513,23 @@ async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
       !canAct(me, doc, steps, delegatedOwners) &&
       !steps.some((s) => s.acted_by === me.username)) {
     return json({ error: 'NOT_ALLOWED' }, 403);
+  }
+
+  if (kind === 'audit') {
+    const pdf = await auditTrailFile(sql, doc);
+    const number = String(doc.doc_number || '').replace(/[\\/:*?"<>|]/g, '-').trim();
+    const name = `ประวัติการลงนาม ${number ? `${number} ` : ''}${doc.title || 'document'}.pdf`;
+    return new Response(pdf, {
+      status: 200,
+      headers: {
+        'content-type': 'application/pdf',
+        'content-length': String(pdf.length),
+        'content-disposition': `${forceDownload ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'cache-control': 'private, no-store',
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; sandbox",
+      },
+    });
   }
 
   const [row] = await sql`
@@ -1507,7 +1550,9 @@ async function moveMark(sql, me, body) {
   const marks = (Array.isArray(body.marks) ? body.marks : [])
     .filter((m) => m && Number.isFinite(Number(m.x)) && Number.isFinite(Number(m.y)) &&
       Number.isFinite(Number(m.w)) && Number.isFinite(Number(m.h)))
-    .slice(0, 20)
+    // Three boxes a page on a long letter signed on every page is well past
+    // the twenty this used to stop at, and the boxes past it simply vanished.
+    .slice(0, 400)
     .map((m) => {
       const w = span(m.w, 0.01, 1);
       const h = span(m.h, 0.01, 1);
@@ -1759,45 +1804,24 @@ async function rebuildSigned(sql, docId, steps) {
     ? await stampSignatures(original, marks)
     : { bytes: original, placed: [], skipped: [], pages: Number(orig?.pages || 1) };
 
-  let finalBytes = out.bytes;
-  let finalPages = out.pages;
-  const preAuditSha256 = sha256Buffer(out.bytes);
-
-  // Append the Thai "ประวัติการลงนาม" page once all signing/approval steps finish.
-  // Because rebuildSigned always starts from the untouched original, moving a
-  // mark or reviving never duplicates the audit trail page.
+  /**
+   * The signed letter is the letter and nothing else.
+   *
+   * The ประวัติการลงนาม page used to be bolted onto the end of it, so every
+   * letter that went out carried a page of SHA-256 hashes and IP addresses
+   * the recipient had no use for. It is now its own PDF, built on request
+   * (?file=audit) from the same events — see auditTrailFile.
+   */
+  const finalBytes = out.bytes;
+  const finalPages = out.pages;
   if (chainComplete) {
-    const [doc] = await sql`SELECT id, title, doc_number, stage FROM documents WHERE id = ${docId}`;
+    const [doc] = await sql`SELECT stage FROM documents WHERE id = ${docId}`;
     if (doc && doc.stage !== 'rejected') {
       const existingCompleted = await sql`
         SELECT 1 FROM doc_events WHERE doc_id = ${docId} AND kind = 'completed' LIMIT 1`;
       if (!existingCompleted.length) {
         await note(sql, docId, 'completed', null, 'ลงนามครบทุกขั้นตอนแล้ว', { actor: 'system' });
       }
-      const evRows = await sql`SELECT * FROM doc_events WHERE doc_id = ${docId} ORDER BY at`;
-      const actorUsers = [...new Set(evRows.map((e) => e.username).filter(Boolean))];
-      const profRows = actorUsers.length
-        ? await sql`SELECT username, full_name, display_name FROM users WHERE username = ANY(${actorUsers})`
-        : [];
-      const nameMap = new Map(profRows.map((u) => [u.username, u.full_name || u.display_name || u.username]));
-      const auditEvents = evRows.map((e) => ({
-        at: e.at,
-        kind: e.kind,
-        username: e.username,
-        actor: e.actor || e.username || null,
-        actorLabel: e.username ? (nameMap.get(e.username) || e.username) : (e.actor || 'ระบบ'),
-        detail: e.detail || '',
-        ip: e.ip || '',
-      }));
-      const appended = await appendAuditTrail(out.bytes, {
-        title: doc.title,
-        docNumber: doc.doc_number || '',
-        originalSha256,
-        signedSha256: preAuditSha256,
-        events: auditEvents,
-      });
-      finalBytes = appended.bytes;
-      finalPages = appended.pages;
     }
   }
 

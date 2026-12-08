@@ -7,7 +7,7 @@ import { withNode } from '../lib/http.js';
 import { lineConfigured, push, pageLink } from '../lib/line.js';
 import { flex, listBubble } from '../lib/lineflex.js';
 import { sayDate, MARK, PRIORITY_TH, MENU as LINE_MENU } from '../lib/linecmd.js';
-import { archivePendingDocuments, archivePendingMeetingFiles } from '../lib/docarchive.js';
+import { sweepToDrive } from '../lib/docarchive.js';
 import { syncAllGoogleTasks } from '../lib/googletasks.js';
 import { issueExternalInvite } from './documents.js';
 import { pendingStep } from '../lib/approval.js';
@@ -520,8 +520,11 @@ async function handler(request) {
 
   // Catch-up archive for any finished documents or meeting papers still held
   // in Postgres (new uploads and completed signatures already archive immediately).
-  const archive = await archivePendingDocuments(sql);
-  const paperArchive = await archivePendingMeetingFiles(sql);
+  // Recorded in meta (drive_last_sweep) so the admin page can say why
+  // nothing moved, not just that nothing did.
+  const sweep = await sweepToDrive(sql, { budgetMs: 15_000 });
+  const archive = sweep.documents;
+  const paperArchive = sweep.meetingFiles;
 
   // Keep the roster current, and tidy up expired sessions while we're here.
   const roster = null; // members live in this app's database only

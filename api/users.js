@@ -2,7 +2,6 @@ import { getSql, json, noDatabase, hasDatabase, requestUrl, forgetOrg } from '..
 import {
   currentUser, canManageAccounts, cannotActOn, ACCESS, newToken,
   departmentsByUser, departmentsOf, setDepartments, normaliseAccess, ACCESS_ORDER,
-  issueSetupCode, clearSetupCode,
 } from '../lib/auth.js';
 import {
   isDepartment, expandAccess, departmentByKey, matchUnit, DEPARTMENT_KEYS,
@@ -15,13 +14,15 @@ import {
 import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
 import { unlinkDrive } from '../lib/googlecal.js';
 import { driveStatus } from '../lib/drive.js';
-import { archiveGraceDays } from '../lib/docarchive.js';
+import { archiveGraceDays, sweepToDrive } from '../lib/docarchive.js';
 import {
   availabilityOf, setAvailability, addBlock, removeBlock, checkClashes,
 } from '../lib/availstore.js';
 import { accessSet } from '../lib/scope.js';
 import { withNode } from '../lib/http.js';
-import { APPROVER_ACCESS, approveRegistration, rejectRegistration } from '../lib/signup.js';
+import {
+  APPROVER_ACCESS, approveRegistration, rejectRegistration, sendInvite, cleanEmail, EMAIL_SHAPE,
+} from '../lib/signup.js';
 import { prefsOf, setPref } from '../lib/notifyprefs.js';
 import {
   ASSISTANT_SCOPES, DEFAULT_SCOPES, canAssistPrincipal, resolveActAs,
@@ -176,6 +177,8 @@ const directoryRow = (u, grants = {}, viewer = null) => ({
   hasPassword: Boolean(u.has_password ?? u.password_hash),
   // Whether they have proved an email — never the address itself.
   emailVerified: Boolean(u.email_verified_at),
+  // An invitation is out and has not been used or run out yet.
+  invitePending: Boolean(u.setup_code_hash && u.setup_code_expires && new Date(u.setup_code_expires) > new Date()),
   resetAllowed: u.reset_allowed,
   resetAllowedBy: u.reset_allowed_by,
   officeApproval: Boolean(u.office_approval),
@@ -547,6 +550,8 @@ async function handler(request) {
                                             WHERE f.doc_id = documents.id))::int AS notYetPurged
       FROM documents`;
 
+    const [driveSweep] = await sql`SELECT value FROM meta WHERE key = 'drive_last_sweep'`;
+
     return json({
       driveConfigured: drive.configured,
       driveHasClient: drive.hasClient,
@@ -559,6 +564,9 @@ async function handler(request) {
       driveFolder: drive.folder,
       drivePinnedFolder: drive.pinnedFolder,
       archiveGraceDays: archiveGraceDays(),
+      driveLastSweep: (() => {
+        try { return JSON.parse(driveSweep?.value || 'null'); } catch { return null; }
+      })(),
       pdfBytes: Number(pdf?.bytes || 0),
       pdfFiles: Number(pdf?.files || 0),
       pdfDocs: Number(pdf?.docs || 0),
@@ -700,7 +708,7 @@ async function handler(request) {
     if (blocked) return json({ error: blocked }, blocked === 'NO_SUCH_USER' ? 404 : 403);
 
     const sets = [];
-    let setupCode = null;
+    let invite = null;
 
     // Authorise (or cancel) a password reset. The person then sets a new one
     // themselves — nobody, including an admin, ever sees or types their password.
@@ -712,22 +720,27 @@ async function handler(request) {
                          updated_at = now()
         WHERE username = ${target.username}`;
       if (allow) await sql`DELETE FROM sessions WHERE username = ${target.username}`;
-      if (allow) setupCode = await issueSetupCode(sql, target.username);
-      else await clearSetupCode(sql, target.username);
+      // With an address on file the person is mailed a link to choose the
+      // new password; without one they ask through the sign-in page and wait
+      // for approval.
+      if (allow && target.email) invite = await sendInvite(sql, target.username, { by: me.display_name || me.username });
+      if (!allow) {
+        await sql`UPDATE users SET setup_code_hash = NULL, setup_code_expires = NULL WHERE username = ${target.username}`;
+      }
       sets.push(allow ? 'reset authorised' : 'reset cancelled');
     }
 
     /**
-     * A fresh setup code for somebody who still has to set a password —
-     * never set one, or has a reset unlocked. It is shown to the admin once,
-     * to pass on; the old code stops working.
+     * (Re)sending the invitation to somebody who still has to set a password
+     * — never set one, or has a reset unlocked — optionally to a new address.
      */
-    if (body.issueSetupCode && body.allowReset === undefined) {
-      if (target.password_hash && !target.reset_allowed) {
-        return json({ error: 'HAS_PASSWORD' }, 400);
-      }
-      setupCode = await issueSetupCode(sql, target.username);
-      sets.push('setup code issued');
+    if (body.sendInvite && body.allowReset === undefined) {
+      if (target.password_hash && !target.reset_allowed) return json({ error: 'HAS_PASSWORD' }, 400);
+      invite = await sendInvite(sql, target.username, {
+        email: body.email !== undefined ? body.email : undefined, by: me.display_name || me.username,
+      });
+      if (!invite.ok) return json({ error: invite.error }, invite.error === 'EMAIL_TAKEN' ? 409 : 400);
+      sets.push('invitation sent');
     }
 
     /**
@@ -938,7 +951,7 @@ async function handler(request) {
 
     const [fresh] = await sql`SELECT * FROM users WHERE username = ${target.username}`;
     fresh.departments = await departmentsOf(sql, target.username);
-    return json({ user: directoryRow(fresh, {}, me), did: sets, sheet: sheetResult, setupCode });
+    return json({ user: directoryRow(fresh, {}, me), did: sets, sheet: sheetResult, invite });
   }
 
   /**
@@ -1039,6 +1052,13 @@ async function handler(request) {
 
     const nickname = String(body.nickname ?? '').trim().slice(0, 60);
     if (!nickname) return json({ error: 'NICKNAME_REQUIRED' }, 400);
+    // The address the invitation goes to: the new member sets their own
+    // password from the link, so nobody approves them a second time.
+    const email = cleanEmail(body.email);
+    if (!EMAIL_SHAPE.test(email)) return json({ error: email ? 'BAD_EMAIL' : 'ACCOUNT_EMAIL_REQUIRED' }, 400);
+    const [mailClash] = await sql`
+      SELECT 1 AS x FROM users WHERE lower(email) = ${email} AND email_verified_at IS NOT NULL`;
+    if (mailClash) return json({ error: 'EMAIL_TAKEN' }, 409);
     const displayName = String(body.displayName ?? '').trim().slice(0, 120) || nickname;
     const position = String(body.position ?? '').trim().slice(0, 120);
 
@@ -1078,14 +1098,12 @@ async function handler(request) {
       VALUES (${username}, ${nickname}, ${displayName}, ${displayName}, ${position}, ${access},
               ${home}, ${all}, ${unit}, ${Boolean(body.isHead)}, true, true, true, true)`;
     if (!all) await setDepartments(sql, username, departments);
-    // The new account has no password; this code is what lets its owner,
-    // and only its owner, set one.
-    const setupCode = await issueSetupCode(sql, username);
+    const invite = await sendInvite(sql, username, { email, by: me.display_name || me.username });
 
     const rows = await everybody(sql);
     const grants = await departmentsByUser(sql);
     return json({
-      ok: true, username, setupCode,
+      ok: true, username, invite,
       users: rows.map((u) => directoryRow(u, grants, me)),
     }, 201);
   }
@@ -1102,7 +1120,7 @@ async function handler(request) {
 
     if (request.method === 'GET') {
       const rows = await sql`
-        SELECT id, username, nickname, full_name, position, department, unit, email, approvers, created_at
+        SELECT id, username, nickname, full_name, position, department, unit, email, approvers, created_at, claim_of
         FROM registrations WHERE status = 'pending' ORDER BY created_at`;
       return json({
         requests: rows
@@ -1110,7 +1128,7 @@ async function handler(request) {
           .map((r) => ({
             id: r.id, username: r.username, nickname: r.nickname, fullName: r.full_name,
             position: r.position, department: r.department, unit: r.unit, email: r.email,
-            approvers: r.approvers, createdAt: r.created_at,
+            approvers: r.approvers, createdAt: r.created_at, claim: Boolean(r.claim_of),
           })),
       });
     }
@@ -1419,6 +1437,17 @@ async function handler(request) {
    * Google to drop the grant, so the app stops appearing in that account's
    * list of connected apps.
    */
+  /**
+   * "Move everything to Drive now", for the admin who is tired of waiting
+   * for the hour — and the only way to see at once why something will not go.
+   */
+  if (request.method === 'POST' && action === 'drive-sweep') {
+    if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+    if (!driveStatus().configured) return json({ error: 'DRIVE_NOT_CONFIGURED' }, 409);
+    const { documents, meetingFiles, ...out } = await sweepToDrive(sql, { budgetMs: 20_000 });
+    return json({ ok: true, ...out });
+  }
+
   if (request.method === 'POST' && action === 'drive-unlink') {
     if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
     await unlinkDrive(sql);

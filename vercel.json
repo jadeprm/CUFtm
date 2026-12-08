@@ -2,7 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["sin1"],
   "functions": {
-    "api/notifications.js": { "maxDuration": 30 }
+    "api/notifications.js": { "maxDuration": 30 },
+    "api/cron.js": { "maxDuration": 60 },
+    "api/users.js": { "maxDuration": 60 }
   },
   "crons": [
     { "path": "/api/cron", "schedule": "0 * * * *" }
