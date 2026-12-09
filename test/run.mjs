@@ -477,6 +477,7 @@ await sql`DELETE FROM org_units`;
 await sql`DELETE FROM org_departments`;
 forgetOrg();
 await sql`DELETE FROM sessions`;
+await sql`DELETE FROM auth_throttle`;
 await sql`DELETE FROM meta`;
 /**
  * Meetings are not tied to a user row, so deleting the users never took them
@@ -11456,6 +11457,159 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: savedPairs } });
   await sql`DELETE FROM meetings WHERE id IN (${ordId}, ${pastId})`;
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
+}
+
+// ===========================================================================
+{
+  head('SEC-7. One-time codes, sign-in bursts and sign-up spam');
+  const { hashPassword } = await import('../lib/auth.js');
+  const { approveRegistration, expireStaleRegistrations } = await import('../lib/signup.js');
+  const keepResend = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 're_test_key';
+  const fromIp = (ip, path, body) => authApi(new Request('https://app.test' + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(ip ? { 'x-forwarded-for': `${ip}, 10.0.0.1` } : {}) },
+    body: JSON.stringify(body),
+  })).then(async (res) => ({ status: res.status, data: await res.json().catch(() => ({})) }));
+
+  const s7 = await hashPassword('sec7Right11');
+  await sql`
+    INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt,
+                       email, email_verified_at)
+    VALUES ('Sec7_User', 'S7', 'Sec7_User', 'inner', 'content', true, ${s7.hash}, ${s7.salt}, 'sec7@example.test', now())
+    ON CONFLICT (username) DO UPDATE SET active = true, suspended = false, reset_allowed = false,
+      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt,
+      email = EXCLUDED.email, email_verified_at = now()`;
+  await sql`DELETE FROM auth_throttle`;
+
+  // ---- (b) a burst of wrong passwords for one account --------------------
+  const burst = await Promise.all(Array.from({ length: 30 }, () =>
+    fromIp('203.0.113.7', '/api/auth?do=login', { username: 'Sec7_User', password: 'wrongGuess1' })));
+  const judged = burst.filter((x) => x.status === 401).length;
+  ok('thirty parallel wrong passwords: at most ten are even checked', judged <= 10 && judged >= 1, String(judged));
+  ok('...the rest are turned away before the password is looked at',
+    burst.filter((x) => x.status === 429 && x.data.error === 'TOO_MANY_ATTEMPTS' && x.data.retryAfter > 0).length === 30 - judged);
+  r = await fromIp('203.0.113.99', '/api/auth?do=login', { username: 'sec7_user', password: 'sec7Right11' });
+  ok('...and the account stays locked even for the right password, from anywhere', r.status === 429);
+  await sql`DELETE FROM auth_throttle WHERE key = 'login:user:sec7_user'`;
+  r = await fromIp('203.0.113.7', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('once the window passes the right password works', r.status === 200, JSON.stringify(r.data).slice(0, 80));
+  const [ipRow] = await sql`SELECT hits FROM auth_throttle WHERE key = 'login:ip:203.0.113.7'`;
+  ok('...the address keeps only its failures (the success gave its hit back)', ipRow?.hits === judged, String(ipRow?.hits));
+  ok('...and the account starts afresh',
+    (await sql`SELECT 1 FROM auth_throttle WHERE key = 'login:user:sec7_user'`).length === 0);
+
+  // ---- (b) password spraying: one address, many accounts -----------------
+  const spray = await Promise.all(Array.from({ length: 70 }, (_, i) =>
+    fromIp('198.51.100.5', '/api/auth?do=login', { username: `Spray_${i}`, password: 'Summer2026' })));
+  const sprayed = spray.filter((x) => x.status === 401).length;
+  ok('seventy accounts sprayed from one address: at most fifty are tried', sprayed <= 50 && sprayed >= 1, String(sprayed));
+  ok('...the others are refused', spray.filter((x) => x.status === 429).length === 70 - sprayed);
+  ok('...without counting against the accounts that were not tried',
+    (await sql`SELECT count(*)::int AS n FROM auth_throttle WHERE key LIKE 'login:user:spray\\_%' AND hits > 0`)[0].n === sprayed);
+  r = await fromIp('198.51.100.6', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('...and another address is not affected', r.status === 200);
+  r = await fromIp('', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('with no client address (local runs) there is only the per-account limit', r.status === 200
+    && (await sql`SELECT count(*)::int AS n FROM auth_throttle WHERE key = 'login:ip:'`)[0].n === 0);
+  await sql`UPDATE users SET reset_allowed = true WHERE username = 'Sec7_User'`;
+  r = await fromIp('203.0.113.50', '/api/auth?do=login', { username: 'Sec7_User', password: 'whatever1' });
+  ok('a refusal that checked nothing (reset pending) costs nothing', r.status === 403
+    && (await sql`SELECT hits FROM auth_throttle WHERE key = 'login:user:sec7_user'`)[0]?.hits === 0
+    && (await sql`SELECT hits FROM auth_throttle WHERE key = 'login:ip:203.0.113.50'`)[0]?.hits === 0);
+  await sql`UPDATE users SET reset_allowed = false WHERE username = 'Sec7_User'`;
+
+  // ---- (a) parallel guesses on one reset code ----------------------------
+  await sql`DELETE FROM email_otps WHERE subject = 'Sec7_User'`;
+  mailSent.length = 0;
+  r = await fromIp('203.0.113.60', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  const s7Code = emCode();
+  ok('(a reset code was sent)', r.status === 200 && /^\d{6}$/.test(s7Code || ''));
+  const wrongs = Array.from({ length: 25 }, (_, i) => String((Number(s7Code) + 1 + i) % 1000000).padStart(6, '0'));
+  const guesses = await Promise.all(wrongs.map((code) =>
+    fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code, password: 'newPass2026' })));
+  const wrongN = guesses.filter((x) => x.data.error === 'CODE_WRONG').length;
+  ok('twenty-five parallel guesses on one code: exactly five are compared', wrongN === 5, String(wrongN));
+  ok('...the rest are told the code is locked', guesses.filter((x) => x.data.error === 'CODE_LOCKED').length === 20);
+  ok('...and the counter agrees', (await sql`SELECT attempts FROM email_otps WHERE subject = 'Sec7_User'`)[0].attempts === 5);
+  r = await fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: s7Code, password: 'newPass2026' });
+  ok('...after which even the right code is refused', r.status === 400 && r.data.error === 'CODE_LOCKED');
+
+  // ---- (a) one code, two right answers at once --------------------------
+  await sql`UPDATE email_otps SET created_at = now() - interval '2 hours', slot = NULL WHERE subject = 'Sec7_User'`;
+  mailSent.length = 0;
+  await fromIp('', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  const s7Code2 = emCode();
+  const twice = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: s7Code2, password: `racePass${i}0` })));
+  ok('six parallel uses of one right code: exactly one works', twice.filter((x) => x.status === 200).length === 1,
+    twice.map((x) => x.status + (x.data.error || '')).join(','));
+
+  // ---- (a) cycling through fresh codes: limited per address ---------------
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('code:ip:192.0.2.77', now(), 30)`;
+  r = await fromIp('192.0.2.77', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: '123456', password: 'newPass2027' });
+  ok('one address cannot keep guessing codes across fresh ones', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS', r.data.error);
+  r = await fromIp('192.0.2.77', '/api/auth?do=register-verify', { id: 'reg_nothing', code: '123456' });
+  ok('...on sign-up codes either', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS', r.data.error);
+  r = await fromIp('192.0.2.78', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: '123456', password: 'newPass2027' });
+  ok('...while the account owner, elsewhere, is not locked out by it', r.status === 400 && r.data.error !== 'TOO_MANY_REQUESTS', r.data.error);
+
+  // ---- (c) per-address limits on mail-sending forms ----------------------
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('forgot:ip:192.0.2.9', now(), 20)`;
+  r = await fromIp('192.0.2.9', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  ok('one address cannot keep asking for reset codes', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS' && r.data.retryAfter > 0);
+  const s7Reg = (over = {}) => ({ username: 'Sec7_Newbie', password: 'newbiePw11', nickname: 'ส', fullName: 'ส เจ็ด',
+    position: 'สมาชิก', email: 'sec7.newbie@example.test', department: 'content', unit: '', ...over });
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('register:ip:192.0.2.9', now(), 30)`;
+  r = await fromIp('192.0.2.9', '/api/auth?do=register', s7Reg({ username: 'x' }));
+  ok('a sign-up form with a mistake is answered as before (and not counted)', r.status === 400 && r.data.error === 'BAD_USERNAME');
+  r = await fromIp('192.0.2.9', '/api/auth?do=register', s7Reg());
+  ok('one address cannot start endless sign-ups', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS');
+  ok('...and nothing was mailed or kept for it',
+    (await sql`SELECT count(*)::int AS n FROM registrations WHERE username = 'Sec7_Newbie'`)[0].n === 0);
+  r = await fromIp('192.0.2.10', '/api/auth?do=register', s7Reg());
+  ok('another address signs up as usual', r.status === 201 && r.data.id);
+
+  // ---- (c) unfinished sign-ups stop holding the place ----------------------
+  await sql`DELETE FROM registrations WHERE username LIKE 'Sec7\\_%'`;
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status, created_at) VALUES
+    ('reg_s7_old', 'Sec7_Stale', 'a@example.test', 'h', 's', 'unverified', now() - interval '2 hours'),
+    ('reg_s7_new', 'Sec7_Fresh', 'b@example.test', 'h', 's', 'unverified', now() - interval '5 minutes'),
+    ('reg_s7_pend', 'Sec7_Waiting', 'c@example.test', 'h', 's', 'pending', now() - interval '8 days'),
+    ('reg_s7_pnew', 'Sec7_Recent', 'd@example.test', 'h', 's', 'pending', now() - interval '1 day')`;
+  await sql`INSERT INTO notifications (id, username, task_id, kind, title, body)
+            VALUES ('n_reg_s7_pend_Jade_Pres', 'Jade_Pres', NULL, 'announce', 'S7', 'S7') ON CONFLICT DO NOTHING`;
+  r = await call(cronApi, '/api/cron', {});
+  const s7Left = Object.fromEntries((await sql`SELECT id, status FROM registrations WHERE id LIKE 'reg\\_s7\\_%'`).map((x) => [x.id, x.status]));
+  ok('the hourly run drops sign-ups left unverified for an hour', !s7Left.reg_s7_old && s7Left.reg_s7_new === 'unverified', JSON.stringify(s7Left));
+  ok('...and expires requests nobody decided in a week', s7Left.reg_s7_pend === 'expired' && s7Left.reg_s7_pnew === 'pending');
+  ok('...clearing the approvers\' bell for them',
+    (await sql`SELECT read_at FROM notifications WHERE id = 'n_reg_s7_pend_Jade_Pres'`)[0]?.read_at != null);
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status, created_at)
+            VALUES ('reg_s7_old2', 'Sec7_Stale', 'a@example.test', 'h', 's', 'unverified', now() - interval '3 hours')`;
+  r = await fromIp('', '/api/auth?do=register', s7Reg({ username: 'Sec7_Stale', email: 'stale@example.test' }));
+  ok('a sign-up clears stale ones itself, so an abandoned one does not hold its username until the cron',
+    r.status === 201, JSON.stringify(r.data));
+
+  // ---- (d) only the first person into an empty system becomes the admin ----
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status) VALUES
+    ('reg_s7_fa', 'Sec7_FirstA', 'fa@example.test', 'h', 's', 'pending'),
+    ('reg_s7_fb', 'Sec7_FirstB', 'fb@example.test', 'h', 's', 'pending')`;
+  const firsts = await Promise.all(['reg_s7_fa', 'reg_s7_fb'].map((id) =>
+    approveRegistration(sql, id, { by: null, access: 'admin', verified: true, firstRun: true })));
+  ok('with people already here, a "first run" approval makes nobody an admin',
+    firsts.every((x) => x.error === 'NOT_FIRST_RUN')
+    && (await sql`SELECT count(*)::int AS n FROM users WHERE username IN ('Sec7_FirstA', 'Sec7_FirstB')`)[0].n === 0);
+
+  const tidy = await expireStaleRegistrations(sql);
+  ok('(the sweep is idempotent)', tidy.dropped === 0 && tidy.expired === 0);
+  await sql`DELETE FROM registrations WHERE id LIKE 'reg\\_s7\\_%' OR username LIKE 'Sec7\\_%'`;
+  await sql`DELETE FROM notifications WHERE id = 'n_reg_s7_pend_Jade_Pres'`;
+  await sql`DELETE FROM email_otps WHERE subject = 'Sec7_User'`;
+  await sql`DELETE FROM sessions WHERE username = 'Sec7_User'`;
+  await sql`DELETE FROM users WHERE username = 'Sec7_User'`;
+  await sql`DELETE FROM auth_throttle`;
+  if (keepResend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = keepResend;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);

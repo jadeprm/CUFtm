@@ -1979,6 +1979,7 @@ Object.assign(window.STRINGS, {
     errCodeLimit: "Hourly limit for codes reached. Try later.",
     errCodeExpired: "The code expired or was never requested. Ask for a new one.",
     errCodeLocked: "Too many wrong tries. Ask for a new code.",
+    errTooManyRequests: "Too many requests from this network. Wait a few minutes and try again.",
     errCodeWrong: "That code is not right.",
     errMailNotConfigured: "The system cannot send email yet. Tell an admin.",
     errMailFailed: "The email could not be sent. Try again.",

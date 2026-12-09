@@ -9,6 +9,7 @@ import { flex, listBubble } from '../lib/lineflex.js';
 import { sayDate, MARK, PRIORITY_TH, MENU as LINE_MENU } from '../lib/linecmd.js';
 import { sweepToDrive } from '../lib/docarchive.js';
 import { expireAgendaProposals } from '../lib/meetingstore.js';
+import { expireStaleRegistrations } from '../lib/signup.js';
 import { syncAllGoogleTasks } from '../lib/googletasks.js';
 import { issueExternalInvite } from './documents.js';
 import { pendingStep } from '../lib/approval.js';
@@ -549,6 +550,15 @@ async function handler(request) {
   // Clean up any abandoned chunked PDF uploads older than 24 hours & old external rate limit logs.
   await sql`DELETE FROM doc_upload_parts WHERE created_at < now() - interval '24 hours'`.catch(() => {});
   await sql`DELETE FROM ext_rate_limits WHERE hit_at < now() - interval '1 hour'`.catch(() => {});
+  // Sign-in / sign-up counters past any window, and codes long since dead.
+  await sql`DELETE FROM auth_throttle WHERE window_start < now() - interval '1 day'`.catch(() => {});
+  await sql`DELETE FROM email_otps WHERE created_at < now() - interval '2 days'`.catch(() => {});
+  // No longer written (auth_throttle replaced it); whatever was left goes.
+  await sql`DELETE FROM login_attempts WHERE attempted_at < now() - interval '1 day'`.catch(() => {});
+  // Unverified sign-ups older than an hour, and requests nobody decided in a week (SEC-7).
+  const registrations = await expireStaleRegistrations(sql).catch((err) => ({
+    error: String(err?.message || err).slice(0, 120),
+  }));
 
   // External signers: send 1 reminder after 3 days, and expire tokens past 14 days (D5).
   const externalSigners = await sweepExternalSigners(sql).catch((err) => ({
@@ -581,6 +591,7 @@ async function handler(request) {
     roster,
     googleTasks,
     externalSigners,
+    registrations,
     agendaProposals,
     secured: Boolean(secret),
     // Which scheduler this run came from, so a glance at the answer says
