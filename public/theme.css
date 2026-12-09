@@ -3081,3 +3081,16 @@ body[data-page="secdesk"] { --page: var(--f-teal); }
   .desk-mode-banner { flex-wrap: wrap; }
   .desk-item-row .kind-switch { order: 3; }
 }
+
+/* ปฏิทินฝ่าย */
+.dc-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.dc-item { display: flex; align-items: flex-start; gap: 10px; text-align: left; width: 100%;
+  padding: 10px 12px; border: 1px solid var(--line, #e6e3df); border-radius: 10px; background: var(--card, #fff);
+  cursor: pointer; font: inherit; color: inherit; }
+.dc-item:hover { border-color: var(--accent, #c8306f); }
+.dc-item .vb-dot { margin-top: 6px; flex: none; }
+.dc-when { flex: none; min-width: 7.5em; color: var(--ink-soft); font-size: 13px; padding-top: 2px; }
+.dc-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dc-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.csv-issues { margin: 6px 0 0; padding-left: 18px; font-size: 13px; max-height: 14rem; overflow: auto; }
+@media (max-width: 640px) { .dc-item { flex-wrap: wrap; } .dc-when { min-width: 0; } }

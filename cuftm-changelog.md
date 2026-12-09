@@ -11,6 +11,19 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-09 (a) — ปฏิทินฝ่าย, tags into personal schedules, .csv import/export · version `2026-12-09a`
+
+* **ปฏิทินฝ่าย (`#/deptcal`, third tab beside ตารางของฉัน and ปฏิทินรวม).** Each ฝ่าย has its own calendar, kept apart from personal schedules and from the committee calendar. Stored as ordinary events with the new `events.dept_cal` column (the owning ฝ่าย key; NULL for every other event), so reminders, codes, sharing and the event window all work as before.
+  * **Who sees it:** everybody in the ฝ่าย (directly or through a parent ฝ่าย), anybody tagged on an entry, anybody in a ฝ่าย tagged on it, admins and co-admins. Unlike an ordinary event, an untagged ฝ่าย entry is never committee-wide (`canSeeEvent` in `api/events.js`).
+  * **Who writes it:** anybody in the ฝ่าย adds entries; changing or deleting somebody else's needs the ประธานฝ่าย (`is_head`, or Editor and above in that ฝ่าย), a co-admin or an admin (`mayManageDeptCalendar`).
+  * **Tags into personal schedules:** an entry shows on somebody's ตารางของฉัน only when it tags them, or tags a ฝ่าย they are in — the whole of this ฝ่าย (one-press "แท็กทั้ง…" button), another ฝ่าย, or people from any ฝ่าย. Untagged entries stay on the ฝ่าย tab. ปฏิทินรวม and the home page leave ฝ่าย entries out unless they tag you.
+  * `GET /api/events` now also returns `deptCalendars: [{ key, manage }]`.
+* **.csv import / export (`lib/calcsv.js`, `api/events.js`, `api/calendar.js`).** "นำเข้า/ส่งออก .csv" on ตารางของฉัน and on ปฏิทินฝ่าย opens one window with: a template, an export for a date range, and an import that first shows what it would add (dry run, with per-row reasons) and writes only after confirming.
+  * Personal: `GET /api/calendar?do=csv-template`, `?do=csv-export&from=&to=` (my appointments plus entries tagged to me, with a `source` column), `POST ?do=csv-import {csv, dryRun}` → appointments (needs start and end times; rows from a ฝ่าย calendar or event are skipped, so re-importing an export is harmless).
+  * ฝ่าย: `GET /api/events?do=dept-template&department=`, `?do=dept-export&department=&from=&to=` (members), `POST ?do=dept-import {department, csv, dryRun}` (ประธานฝ่าย / co-admin / admin). Columns include `tag_people` (username, nickname or display name, `;`-separated) and `tag_departments` (key or Thai/English name).
+  * Files have a UTF-8 BOM so Excel shows Thai; headers read like `ชื่อ (title)` and match on the key, the Thai or common aliases, in any order. Dates may be `2026-12-31`, `31/12/2026` or `31/12/2569`; times `9:00`, `9.00` or `0900`. A file Excel saved as TIS-620 is read as windows-874. Max 300 rows; the same title + date + start already there counts as "มีอยู่แล้ว" rather than being added twice.
+* **Tests.** `test/run.mjs` §145 (31 checks). Full suite: same 8 pre-existing failures.
+
 ## 2026-12-08 (d) — email invitations, claims approved like sign-ups, a page for members & ฝ่าย, Drive sweep, signed letters without the history page · version `2026-12-08d`
 
 * **Login double press (`public/app.js` renderAuth).** The sign-in form reuses one submit button for every step, and the app-wide double-press guard (1.2 s) swallowed the next press after the step changed — most visibly when the browser filled the password in for you. The guard is cleared whenever the step changes.

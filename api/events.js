@@ -1,6 +1,10 @@
 import { getSql, json, noDatabase, hasDatabase, requestUrl } from '../lib/db.js';
 import { currentUser, canEditTasks } from '../lib/auth.js';
-import { isDepartment } from '../lib/departments.js';
+import { isDepartment, DEPARTMENTS } from '../lib/departments.js';
+import { rankOfAccess } from '../lib/auth.js';
+import {
+  exportDept, importDept, deptTemplate,
+} from '../lib/calcsv.js';
 import { accessSet, seesEverything, EVENT_COLOURS, isColour } from '../lib/scope.js';
 import { claimOnce } from '../lib/once.js';
 import { withNode } from '../lib/http.js';
@@ -80,6 +84,7 @@ export async function assembledEvents(sql) {
     allDay: e.all_day,
     place: e.place,
     department: e.department || null,
+    deptCal: e.dept_cal || null,
     colour: e.colour || 'plum',
     notify: String(e.notify || '').split(',').filter(Boolean),
     createdBy: e.created_by,
@@ -96,10 +101,47 @@ export async function assembledEvents(sql) {
  * case and it should not need anyone to tick 200 boxes. Naming people or
  * departments narrows it.
  */
+/**
+ * Whether somebody belongs to a ฝ่าย's calendar: a member of it (directly or
+ * through a parent ฝ่าย), or somebody who sees every ฝ่าย anyway.
+ */
+export function inDeptCalendar(user, key) {
+  if (!user || !key) return false;
+  if (seesEverything(user)) return true;
+  return user.department === key || accessSet(user).has(key);
+}
+
+/**
+ * Anybody in the ฝ่าย may put something on its calendar; changing or
+ * removing somebody else's entry takes its ประธานฝ่าย (or anyone at Editor
+ * and above in that ฝ่าย), a co-admin or an admin.
+ */
+export function mayManageDeptCalendar(user, key) {
+  if (!user || !key) return false;
+  if (user.access === 'admin' || user.access === 'coadmin') return true;
+  return inDeptCalendar(user, key) && (Boolean(user.is_head) || rankOfAccess(user.access) >= rankOfAccess('editor'));
+}
+
+/** The ฝ่าย calendars this person can open, and whether they run each one. */
+export function deptCalendarsFor(user) {
+  return DEPARTMENTS
+    .filter((d) => !d.hidden && inDeptCalendar(user, d.key))
+    .map((d) => ({ key: d.key, manage: mayManageDeptCalendar(user, d.key) }));
+}
+
 export function canSeeEvent(user, event) {
   if (seesEverything(user)) return true;
   if (!user || !event) return false;
   if (event.createdBy === user.username) return true;
+
+  // A ฝ่าย's calendar is never committee-wide, tagged or not.
+  if (event.deptCal) {
+    if ((event.people || []).includes(user.username)) return true;
+    if (inDeptCalendar(user, event.deptCal)) return true;
+    const mineDc = accessSet(user);
+    if (user.department) mineDc.add(user.department);
+    return (event.departments || []).some((d) => mineDc.has(d));
+  }
 
   const named = (event.people || []).length + (event.departments || []).length;
   if (named === 0) return true;
@@ -114,7 +156,8 @@ export function canSeeEvent(user, event) {
 export const canEditEvent = (user, event) => {
   if (!user || !event) return false;
   if (user.access === 'admin' || user.access === 'coadmin') return true;
-  return event.createdBy === user.username;
+  if (event.createdBy === user.username) return true;
+  return Boolean(event.deptCal) && mayManageDeptCalendar(user, event.deptCal);
 };
 
 /** Everyone the reminder should reach. */
@@ -293,6 +336,10 @@ async function handler(request) {
       return json({ error: 'BAD_REQUEST' }, 400);
     }
 
+    if (action === 'dept-template' || action === 'dept-export' || action === 'dept-import') {
+      return deptCalendarCsv(sql, me, request, url, action);
+    }
+
     if (request.method === 'GET') {
       const all = await assembledEvents(sql);
       return json({
@@ -300,6 +347,7 @@ async function handler(request) {
           .filter((e) => canSeeEvent(me, e))
           .map((e) => ({ ...e, mayEdit: canEditEvent(me, e) })),
         colours: EVENT_COLOURS,
+        deptCalendars: deptCalendarsFor(me),
       });
     }
 
@@ -320,6 +368,10 @@ async function handler(request) {
       // A run of days that ends before it starts is a typo, not a date range.
       if (endsOn && endsOn < startsOn) return json({ error: 'ENDS_BEFORE_START' }, 400);
 
+      const deptCal = body.deptCal ? clean(body.deptCal, 32) : null;
+      if (deptCal && !isDepartment(deptCal)) return json({ error: 'BAD_DEPARTMENT' }, 400);
+      if (deptCal && !inDeptCalendar(me, deptCal)) return json({ error: 'NOT_IN_DEPARTMENT' }, 403);
+
       if (!await claimOnce(sql, me.username, 'event', body)) return json({ error: 'DUPLICATE_REQUEST' }, 409);
       const id = `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
       const notify = (Array.isArray(body.notify) ? body.notify : NOTIFY_KINDS)
@@ -327,15 +379,15 @@ async function handler(request) {
 
       await sql`
         INSERT INTO events (id, code, title, description, starts_on, starts_at, ends_on, ends_at,
-                            all_day, place, department, colour, notify, created_by)
+                            all_day, place, department, colour, notify, created_by, dept_cal)
         VALUES (${id}, 'E' || code_pad(nextval('event_code_seq')),
                 ${title}, ${clean(body.description, 4000)},
                 ${startsOn}, ${allDay ? null : cleanTime(body.startsAt)},
                 ${endsOn}, ${allDay ? null : cleanTime(body.endsAt)},
                 ${allDay}, ${clean(body.place, 200)},
-                ${isDepartment(body.department) ? body.department : (me.department || null)},
+                ${deptCal || (isDepartment(body.department) ? body.department : (me.department || null))},
                 ${isColour(body.colour) ? body.colour : 'plum'},
-                ${notify}, ${me.username})`;
+                ${notify}, ${me.username}, ${deptCal})`;
 
       const { people, departments } = readTags(body);
       await writeTags(sql, id, people, departments);
@@ -387,7 +439,7 @@ async function handler(request) {
           starts_at   = ${allDay ? null : cleanTime(body.startsAt ?? existing.startsAt)},
           ends_at     = ${allDay ? null : cleanTime(body.endsAt ?? existing.endsAt)},
           place       = COALESCE(${body.place === undefined ? null : clean(body.place, 200)}, place),
-          department  = CASE WHEN ${body.department === undefined} THEN department
+          department  = CASE WHEN ${body.department === undefined || Boolean(existing.deptCal)} THEN department
                              ELSE ${isDepartment(body.department) ? body.department : null} END,
           colour      = COALESCE(${isColour(body.colour) ? body.colour : null}, colour),
           notify      = COALESCE(${
@@ -459,6 +511,69 @@ async function handler(request) {
     console.error('[events]', error);
     return json({ error: 'SERVER', message: 'The database did not respond. Please try again.' }, 500);
   }
+}
+
+/**
+ * A ฝ่าย's calendar as a .csv — the template, the export, and the import.
+ * The import goes through the same insert as the form, so a row from a file
+ * is exactly what the same row typed in would have been.
+ */
+async function deptCalendarCsv(sql, me, request, url, action) {
+  const department = clean(url.searchParams.get('department') || '', 32);
+  const csvResponse = (text, name) => new Response(text, {
+    status: 200,
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+
+  if (action === 'dept-template' && request.method === 'GET') {
+    return csvResponse(deptTemplate(isDepartment(department) ? department : ''), 'template-ปฏิทินฝ่าย.csv');
+  }
+
+  if (action === 'dept-export' && request.method === 'GET') {
+    if (!isDepartment(department)) return json({ error: 'BAD_DEPARTMENT' }, 400);
+    if (!inDeptCalendar(me, department)) return json({ error: 'NOT_IN_DEPARTMENT' }, 403);
+    const from = cleanDate(url.searchParams.get('from')) || '2000-01-01';
+    const to = cleanDate(url.searchParams.get('to')) || '2100-12-31';
+    const all = (await assembledEvents(sql)).filter((e) => e.deptCal === department);
+    return csvResponse(exportDept(department, all, { fromOn: from, toOn: to }), `ปฏิทินฝ่าย-${department}.csv`);
+  }
+
+  if (action === 'dept-import' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const key = clean(body.department, 32);
+    if (!isDepartment(key)) return json({ error: 'BAD_DEPARTMENT' }, 400);
+    // A whole file at once is the ฝ่าย's business, not any one member's.
+    if (!mayManageDeptCalendar(me, key)) return json({ error: 'NOT_DEPARTMENT_HEAD' }, 403);
+    const roster = await sql`
+      SELECT username, nickname, display_name, full_name FROM users WHERE active = true AND suspended = false`;
+    const out = await importDept(sql, me, {
+      department: key, csv: body.csv, dryRun: Boolean(body.dryRun), roster,
+      insert: async (a) => {
+        const id = `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        await sql`
+          INSERT INTO events (id, code, title, description, starts_on, starts_at, ends_on, ends_at,
+                              all_day, place, department, colour, notify, created_by, dept_cal)
+          VALUES (${id}, 'E' || code_pad(nextval('event_code_seq')),
+                  ${a.title}, ${a.description}, ${a.on}, ${a.allDay ? null : a.at},
+                  ${a.endOn}, ${a.allDay ? null : (a.to || null)}, ${a.allDay}, ${a.place},
+                  ${key}, 'plum', ${NOTIFY_KINDS.join(',')}, ${me.username}, ${key})`;
+        await writeTags(sql, id, a.people, a.departments);
+      },
+    });
+    if (out.status !== 200 || out.body.dryRun) return json(out.body, out.status);
+    const all = await assembledEvents(sql);
+    return json({
+      ...out.body,
+      events: all.filter((e) => canSeeEvent(me, e)).map((e) => ({ ...e, mayEdit: canEditEvent(me, e) })),
+    });
+  }
+
+  return json({ error: 'METHOD' }, 405);
 }
 
 export { audienceOf };

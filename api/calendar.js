@@ -1,4 +1,5 @@
 import { getSql, json, noDatabase, hasDatabase, requestUrl } from '../lib/db.js';
+import { personalTemplate, exportPersonal, importPersonal } from '../lib/calcsv.js';
 import { withNode } from '../lib/http.js';
 import { buildIcs } from '../lib/ics.js';
 import { assembledEvents, canSeeEvent } from './events.js';
@@ -28,6 +29,43 @@ import { siteUrl } from '../lib/line.js';
  * tasks (not change them, and not sign in as them). The profile page says so,
  * and offers a button to issue a fresh token if a link gets loose.
  */
+/**
+ * My own calendar as a .csv: the template, my appointments plus whatever is
+ * tagged to me, and an import that turns rows into my appointments. The work
+ * is in lib/calcsv.js.
+ */
+async function personalCsv(sql, me, request, url, action) {
+  const csvResponse = (text, name) => new Response(text, {
+    status: 200,
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
+  if (action === 'csv-template' && request.method === 'GET') {
+    return csvResponse(personalTemplate(), 'template-ปฏิทินส่วนตัว.csv');
+  }
+  if (action === 'csv-export' && request.method === 'GET') {
+    const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+    const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+    const fromOn = isDate(url.searchParams.get('from')) ? url.searchParams.get('from') : addDays(today, -30);
+    const toOn = isDate(url.searchParams.get('to')) ? url.searchParams.get('to') : addDays(today, 365);
+    const mine = new Set([me.department, ...(me.departments || [])].filter(Boolean));
+    const tagged = (await assembledEvents(sql)).filter((e) =>
+      (e.people || []).includes(me.username) ||
+      (e.deptCal && (e.departments || []).some((d) => mine.has(d))));
+    return csvResponse(await exportPersonal(sql, me, { fromOn, toOn, events: tagged }), `ปฏิทินของฉัน-${me.username}.csv`);
+  }
+  if (action === 'csv-import' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const out = await importPersonal(sql, me, { csv: body.csv, dryRun: Boolean(body.dryRun) });
+    return json(out.body, out.status);
+  }
+  return json({ error: 'METHOD' }, 405);
+}
+
 async function handler(request) {
   if (!hasDatabase) return noDatabase();
 
@@ -56,6 +94,9 @@ async function handler(request) {
     const me = await currentUser(request, sql);
     if (!me) return json({ error: 'NOT_SIGNED_IN' }, 401);
     try {
+      if (doAction === 'csv-template' || doAction === 'csv-export' || doAction === 'csv-import') {
+        return await personalCsv(sql, me, request, url, doAction);
+      }
       return await handleSchedule(sql, me, request, url, json);
     } catch (error) {
       console.error('[schedule]', error);

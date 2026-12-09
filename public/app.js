@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-08d';
+  var APP_VERSION = '2026-12-09a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -2369,7 +2369,7 @@
     }
     return t({
       home: 'navHome', desk: 'navDesk', secdesk: 'navSecDesk', schedule: 'navSchedule', requests: 'navRequests',
-      work: 'navWork', calendar: 'navCalendar', docs: 'navDocs', announce: 'navAnnounce',
+      work: 'navWork', calendar: 'navCalendar', deptcal: 'calDept', docs: 'navDocs', announce: 'navAnnounce',
       admin: 'navAdmin', org: 'navOrg', profile: 'profile', links: 'navLinks',
       account: 'navAccount', guide: 'navGuide', control: 'navControl',
       reports: 'navReports', shelf: 'navShelf', mail: 'navMail',
@@ -2850,7 +2850,7 @@
       try { history.replaceState(null, '', '#/schedule'); } catch (e) {}
     }
     if (page === 'more') page = S.page || 'home';
-    if (['home', 'desk', 'secdesk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'org', 'announce',
+    if (['home', 'desk', 'secdesk', 'schedule', 'space', 'work', 'calendar', 'docs', 'profile', 'links', 'admin', 'org', 'announce', 'deptcal',
       'reports', 'shelf', 'mail', 'requests', 'account', 'guide', 'control'].indexOf(page) === -1) page = 'home';
     if (page === 'requests' && !S.canApprove) page = 'work';
     if ((page === 'admin' || page === 'org' || page === 'announce') && !S.canManage) page = 'work';
@@ -6245,6 +6245,7 @@
     if (S.page === 'space') return pageSpace(main);
     if (S.page === 'work') return pageTasks(main);
     if (S.page === 'calendar') return pageCalendar(main);
+    if (S.page === 'deptcal') return pageDeptCal(main);
     if (S.page === 'docs') return pageDocs(main);
     if (S.page === 'profile') return pageProfile(main);
     if (S.page === 'account') return pageAccount(main);
@@ -7114,6 +7115,7 @@
       // A single-day event that has finished is no longer "coming up".
       if ((e.endsOn || e.startsOn) === today && !e.allDay
         && !stillAhead(e.startsOn, e.startsAt, e.endsAt)) return false;
+      if (e.deptCal && !eventTagsUser(e, S.user.username)) return false;
       if (mineOnly && (e.people || []).length && e.people.indexOf(S.user.username) === -1) return false;
       // A search covers events as well as tasks — asking for E0007 and being
       // shown the whole calendar would not be a search.
@@ -9210,9 +9212,12 @@
   }
 
   /** Create or edit one. */
-  function openEvent(event) {
+  function openEvent(event, opts) {
+    opts = opts || {};
     var isNew = !event;
     var mayEdit = isNew || event.mayEdit;
+    // Which ฝ่าย calendar this belongs to, if any: a new one says so in opts.
+    var deptCal = event ? (event.deptCal || null) : (opts.deptCal || null);
 
     var draft = {
       colour: event ? event.colour : 'plum',
@@ -9281,9 +9286,17 @@
                 } : null,
               }, [deptLabel(k) + (mayEdit ? ' \u2715' : '')]);
             }))
-          : [h('span', { class: 'chip', text: t('everyoneInFair') })]));
+          : [h('span', { class: 'chip', text: deptCal ? t('deptCalOnlyHere') : t('everyoneInFair') })]));
 
       if (!mayEdit) return;
+
+      // One press tags everybody in this ฝ่าย, into their own schedules.
+      if (deptCal && draft.departments.indexOf(deptCal) === -1) {
+        whoBox.appendChild(h('button', {
+          type: 'button', class: 'btn sm', text: '+ ' + t('deptCalTagWhole').replace('%d', deptLabel(deptCal)),
+          onclick: function () { draft.departments.push(deptCal); drawWho(); },
+        }));
+      }
 
       var pick = h('select', {
         onchange: function (e) {
@@ -9349,7 +9362,7 @@
                 }))
               : null,
           ])
-        : vMuted(t('everyoneInFair'));
+        : vMuted(event.deptCal ? t('deptCalOnlyHere') : t('everyoneInFair'));
 
       return h('div', { class: 'pane view-pane' }, [
         h('div', { class: 'view-band' }, [
@@ -9363,6 +9376,7 @@
           : h('p', { class: 'view-desc empty', text: t('noDescription') }),
         h('div', { class: 'view-rows' }, [
           vRow(t('place'), event.place ? h('span', { text: event.place }) : vMuted('\u2014')),
+          event.deptCal ? vRow(t('calDept'), h('span', { class: 'selected' }, [deptChip(event.deptCal)])) : null,
           vRow(t('whoIsItFor'), audience),
           vRow(t('createdBy'), h('span', { class: 'selected' },
             [h('span', { class: 'chip who' }, [avatarNode(event.createdBy, 'sm'), nameOf(event.createdBy)])])),
@@ -9383,7 +9397,8 @@
         h('label', { class: 'inline-check' }, [allDayCb, t('allDay')]),
         timeRow,
         h('div', { class: 'field' }, [h('label', { text: t('place') }), placeIn]),
-        h('div', { class: 'field' }, [h('label', { text: t('whoIsItFor') }), whoBox]),
+        deptCal ? h('div', { class: 'notice', text: t('deptCalFormNote').replace('%d', deptLabel(deptCal)) }) : null,
+        h('div', { class: 'field' }, [h('label', { text: deptCal ? t('deptCalTagLabel') : t('whoIsItFor') }), whoBox]),
         h('div', { class: 'field' }, [h('label', { text: t('colour') }), swatches]),
         h('div', { class: 'field' }, [h('label', { text: t('remindWhen') }), notifyBox]),
       ]);
@@ -9435,7 +9450,7 @@
     var veil = h('div', { class: 'veil', onclick: function (e) { if (e.target === veil) close(); } });
     var modal = h('div', { class: 'modal' }, [
       h('header', {}, [
-        h('h2', { text: isNew ? t('newEvent') : event.title }),
+        h('h2', { text: isNew ? (deptCal ? t('deptCalNew').replace('%d', deptLabel(deptCal)) : t('newEvent')) : event.title }),
         (!isNew && event.code) ? codeChip(event.code) : null,
         h('button', { class: 'btn ghost sm', text: '\u2715', onclick: close }),
       ]),
@@ -9465,6 +9480,7 @@
         departments: draft.departments,
         notify: draft.notify,
       };
+      if (isNew && deptCal) body.deptCal = deptCal;
       if (!body.title) { titleIn.focus(); return; }
       if (!body.startsOn) { startOn.focus(); return; }
 
@@ -9472,6 +9488,7 @@
       var optimistic = Object.assign({}, event || {}, body, {
         id: isNew ? 'pending_' + Date.now().toString(36) : event.id,
         createdBy: isNew ? S.user.username : event.createdBy,
+        deptCal: deptCal,
         mayEdit: true,
         pending: true,
       });
@@ -9521,9 +9538,239 @@
    * They were two items in the menu that people mixed up ("ตาราง" vs
    * "ปฏิทิน"). Now the menu has one calendar and this switch says which.
    */
+  /** The ฝ่าย somebody belongs to: their own and any they were granted. */
+  function deptsOfUser(username) {
+    var u = username === S.user.username ? S.user : (S.users || []).filter(function (x) { return x.username === username; })[0];
+    if (!u) return [];
+    return [u.department].concat(u.departments || []).filter(Boolean);
+  }
+
+  /** Does this event name this person, directly or through a ฝ่าย they are in? */
+  function eventTagsUser(e, username) {
+    if ((e.people || []).indexOf(username) !== -1) return true;
+    var mine = deptsOfUser(username);
+    return (e.departments || []).some(function (d) { return mine.indexOf(d) !== -1; });
+  }
+
+  /**
+   * Whether an event belongs in somebody's own schedule. An ordinary event
+   * does unless it names other people only; a ฝ่าย calendar entry does only
+   * when it is tagged to them or to a ฝ่าย they are in.
+   */
+  function eventInCalendarOf(e, username) {
+    if (e.deptCal) return eventTagsUser(e, username);
+    return !(e.people || []).length || e.people.indexOf(username) !== -1;
+  }
+
+  /**
+   * ปฏิทินฝ่าย: one ฝ่าย's dates, apart from everybody's own.
+   *
+   * Members see all of it here; an entry reaches somebody's own schedule
+   * only when it tags them, or tags a ฝ่าย they are in — the whole of this
+   * ฝ่าย, another ฝ่าย, or people from anywhere.
+   */
+  function pageDeptCal(main) {
+    calSwitch(main);
+    var cals = S.deptCalendars || [];
+    if (!cals.length) {
+      main.appendChild(h('div', { class: 'empty', text: t('deptCalNone') }));
+      return;
+    }
+    var keys = cals.map(function (c) { return c.key; });
+    if (keys.indexOf(S.deptCalKey) === -1) {
+      var own = deptsOfUser(S.user.username).filter(function (k) { return keys.indexOf(k) !== -1; })[0];
+      S.deptCalKey = own || keys[0];
+    }
+    var key = S.deptCalKey;
+    var cal = cals.filter(function (c) { return c.key === key; })[0];
+    var anchor = S.deptCalMonth || todayIso().slice(0, 7);
+    var first = anchor + '-01';
+    var last = addDays(addMonths(first, 1), -1);
+
+    var pick = h('select', {
+      onchange: function (e) { S.deptCalKey = e.target.value; renderPage(); },
+    }, cals.map(function (c) {
+      return h('option', { value: c.key, text: deptLabel(c.key), selected: c.key === key });
+    }));
+
+    main.appendChild(h('div', { class: 'page-head' }, [
+      h('h1', { text: t('calDept') }),
+      pick,
+      h('span', { class: 'grow' }),
+      h('button', { class: 'btn', onclick: function () { openCalendarCsv({ dept: key, manage: cal.manage }); } },
+        [icon('doc'), h('span', { text: t('csvButton') })]),
+      h('button', { class: 'btn primary', onclick: function () { openEvent(null, { deptCal: key }); } },
+        [icon('plus'), h('span', { text: t('deptCalAdd') })]),
+    ]));
+    main.appendChild(h('p', { class: 'hint', text: t('deptCalWhy') }));
+
+    main.appendChild(h('div', { class: 'sched-bar' }, [
+      h('div', { class: 'sched-nav' }, [
+        h('button', { class: 'btn sm icon-btn', 'aria-label': '‹', onclick: function () { S.deptCalMonth = addMonths(first, -1).slice(0, 7); renderPage(); } }, ['‹']),
+        h('button', { class: 'btn sm', text: t('today'), onclick: function () { S.deptCalMonth = null; renderPage(); } }),
+        h('button', { class: 'btn sm icon-btn', 'aria-label': '›', onclick: function () { S.deptCalMonth = addMonths(first, 1).slice(0, 7); renderPage(); } }, ['›']),
+      ]),
+      h('b', { class: 'sched-label', text: fmtDate(first, { month: 'long', year: 'numeric' }) }),
+    ]));
+
+    var list = (S.events || []).filter(function (e) {
+      return e.deptCal === key && e.startsOn <= last && (e.endsOn || e.startsOn) >= first;
+    }).sort(function (a, b) {
+      return (a.startsOn + (a.startsAt || '')).localeCompare(b.startsOn + (b.startsAt || ''));
+    });
+
+    if (!list.length) {
+      main.appendChild(h('div', { class: 'empty', text: t('deptCalEmpty') }));
+      return;
+    }
+    var box = h('div', { class: 'dc-list' });
+    var lastDay = '';
+    list.forEach(function (e) {
+      var day = e.startsOn < first ? first : e.startsOn;
+      if (day !== lastDay) {
+        box.appendChild(h('h4', { class: 'wk-day-head' + (day === todayIso() ? ' today' : ''),
+          text: fmtDate(day, { weekday: 'long', day: 'numeric', month: 'long' }) }));
+        lastDay = day;
+      }
+      var when = e.allDay ? t('allDay') : ((e.startsAt || '') + (e.endsAt ? '–' + e.endsAt : ''));
+      if (e.endsOn && e.endsOn !== e.startsOn) when += ' · ' + t('deptCalUntil') + ' ' + fmtDate(e.endsOn, { day: 'numeric', month: 'short' });
+      var tags = (e.departments || []).map(function (d) { return h('span', { class: 'chip dept', text: deptLabel(d) }); })
+        .concat((e.people || []).slice(0, 6).map(function (u) { return h('span', { class: 'chip who' }, [avatarNode(u, 'sm'), nameOf(u)]); }))
+        .concat((e.people || []).length > 6 ? [h('span', { class: 'chip', text: '+' + ((e.people || []).length - 6) })] : []);
+      box.appendChild(h('button', { type: 'button', class: 'dc-item', onclick: function () { openEvent(e); } }, [
+        h('span', { class: 'vb-dot', style: 'background:' + colourHex(e.colour) }),
+        h('span', { class: 'dc-when', text: when }),
+        h('span', { class: 'dc-main' }, [
+          h('b', { text: e.title }),
+          e.place ? h('small', { class: 'hint', text: e.place }) : null,
+          h('span', { class: 'selected dc-tags' }, tags.length ? tags : [h('span', { class: 'chip', text: t('deptCalOnlyHere') })]),
+        ]),
+      ]));
+    });
+    main.appendChild(box);
+  }
+
+  /**
+   * .csv in and out, for my own calendar or a ฝ่าย's.
+   *
+   * opts.dept: the ฝ่าย key, or nothing for my own. Import reads the file
+   * here, asks the server what it would do (dryRun), shows that, and only
+   * then writes. Excel on a Thai Windows saves .csv as TIS-620 rather than
+   * UTF-8, so a file that is not valid UTF-8 is read as windows-874.
+   */
+  function openCalendarCsv(opts) {
+    var dept = opts.dept || null;
+    var mayImport = !dept || opts.manage;
+    var base = dept ? '/api/events' : '/api/calendar';
+    var q = function (o) { return Object.keys(o).filter(function (k) { return o[k]; }).map(function (k) { return k + '=' + encodeURIComponent(o[k]); }).join('&'); };
+    var fromIn = h('input', { type: 'date', value: addDays(todayIso(), -30) });
+    var toIn = h('input', { type: 'date', value: addDays(todayIso(), 365) });
+    var fileIn = h('input', { type: 'file', accept: '.csv,text/csv' });
+    var note = h('div', { class: 'notice', hidden: true });
+    var preview = h('div', {});
+    var footer = h('footer', {});
+    var csvText = '';
+
+    function go(url) {
+      var a = h('a', { href: url, download: '' });
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    function say(kind, text) { note.hidden = false; note.className = 'notice ' + kind; note.textContent = text; }
+
+    function reasonText(r) {
+      var k = 'csvWhy_' + r.reason;
+      var txt = t(k) !== k ? t(k) : r.reason;
+      if (r.unknownPeople) txt += ': ' + r.unknownPeople.join(', ');
+      if (r.unknownDepts) txt += ': ' + r.unknownDepts.join(', ');
+      return txt;
+    }
+
+    function send(dry) {
+      var body = { csv: csvText, dryRun: dry };
+      if (dept) body.department = dept;
+      return api(base + '?do=' + (dept ? 'dept-import' : 'csv-import'), { method: 'POST', body: body });
+    }
+
+    function showResult(d, dry) {
+      clear(preview);
+      preview.appendChild(h('p', { text: t(dry ? 'csvPreview' : 'csvDone')
+        .replace('%a', d.added).replace('%e', d.exists).replace('%x', d.errors).replace('%s', d.skipped) }));
+      var bad = (d.rows || []).filter(function (r) { return r.status !== 'ok'; });
+      if (bad.length) {
+        preview.appendChild(h('ul', { class: 'csv-issues' }, bad.slice(0, 50).map(function (r) {
+          return h('li', { text: t('csvLine') + ' ' + r.line + ' · ' + (r.title || '—') + ' — ' +
+            (r.status === 'exists' ? t('csvExists') : r.status === 'skipped' ? t('csvSkipped') : reasonText(r)) });
+        })));
+      }
+      clear(footer);
+      if (dry && d.added > 0) {
+        footer.appendChild(h('button', {
+          class: 'btn primary', text: t('csvImportGo').replace('%n', d.added),
+          onclick: function () {
+            send(false).then(function (r2) {
+              showResult(r2, false);
+              if (r2.events) S.events = r2.events;
+              S.schedLoaded = null;
+              renderPage();
+            }).catch(function (err) { say('err', errText(err.code)); });
+          },
+        }));
+      }
+      footer.appendChild(h('button', { class: 'btn', text: t('close'), onclick: function () { veil.remove(); } }));
+    }
+
+    fileIn.addEventListener('change', function () {
+      var f = fileIn.files && fileIn.files[0];
+      clear(preview); note.hidden = true;
+      if (!f) return;
+      f.arrayBuffer().then(function (buf) {
+        try { csvText = new TextDecoder('utf-8', { fatal: true }).decode(buf); }
+        catch (e) { csvText = new TextDecoder('windows-874').decode(buf); }
+        return send(true);
+      }).then(function (d) { showResult(d, true); })
+        .catch(function (err) {
+          var k = 'csvErr_' + (err.code || '');
+          say('err', t(k) !== k ? t(k) : errText(err.code));
+        });
+    });
+
+    var bodyBox = h('div', { class: 'body' }, [
+      h('p', { class: 'hint', text: dept ? t('csvDeptIntro').replace('%d', deptLabel(dept)) : t('csvMineIntro') }),
+      h('div', { class: 'field' }, [
+        h('label', { text: t('csvTemplate') }),
+        h('button', { class: 'btn sm', text: '⬇ ' + t('csvTemplateGet'), onclick: function () {
+          go(base + '?' + q({ do: dept ? 'dept-template' : 'csv-template', department: dept }));
+        } }),
+        h('small', { class: 'hint', text: dept ? t('csvDeptColumns') : t('csvMineColumns') }),
+      ]),
+      h('div', { class: 'field' }, [
+        h('label', { text: t('csvExport') }),
+        h('div', { class: 'two' }, [fromIn, toIn]),
+        h('button', { class: 'btn sm', text: '⬇ ' + t('csvExportGo'), onclick: function () {
+          go(base + '?' + q({ do: dept ? 'dept-export' : 'csv-export', department: dept, from: fromIn.value, to: toIn.value }));
+        } }),
+      ]),
+      mayImport
+        ? h('div', { class: 'field' }, [h('label', { text: t('csvImport') }), fileIn,
+            h('small', { class: 'hint', text: t('csvImportHint') })])
+        : h('div', { class: 'notice', text: t('csvImportHeadsOnly') }),
+      note, preview,
+    ]);
+    footer.appendChild(h('button', { class: 'btn', text: t('close'), onclick: function () { veil.remove(); } }));
+    var veil = h('div', { class: 'veil', onclick: function (e) { if (e.target === veil) veil.remove(); } });
+    veil.appendChild(h('div', { class: 'modal', style: 'width:min(36rem,100%)' }, [
+      h('header', {}, [
+        h('h2', { text: dept ? t('csvTitleDept').replace('%d', deptLabel(dept)) : t('csvTitleMine') }),
+        h('button', { class: 'btn ghost sm', text: '✕', onclick: function () { veil.remove(); } }),
+      ]),
+      bodyBox, footer,
+    ]));
+    $('modal-root').appendChild(veil);
+  }
+
   function calSwitch(main) {
     main.appendChild(h('div', { class: 'seg cal-switch', role: 'tablist' }, [
-      ['schedule', t('navSchedule')], ['calendar', t('calAll')],
+      ['schedule', t('navSchedule')], ['deptcal', t('calDept')], ['calendar', t('calAll')],
     ].map(function (pair) {
       var on = S.page === pair[0];
       return h('button', {
@@ -9772,6 +10019,8 @@
     if (S.calShowEvents !== false) {
       S.events.forEach(function (event) {
         if (!coversDay(event, iso)) return;
+        // A ฝ่าย's own calendar stays on its own tab unless it tags me.
+        if (event.deptCal && !eventTagsUser(event, S.user.username)) return;
         if (S.calMineOnly && (event.people || []).length &&
             event.people.indexOf(S.user.username) === -1) return;
         out.push({ kind: 'event', at: event.allDay ? '' : (event.startsAt || ''), event: event, title: event.title });
@@ -15686,8 +15935,7 @@
       return (m.people || []).some(function (p) { return p.username === me && p.reply === 'accepted'; });
     }).length;
     var eventsToday = (S.events || []).filter(function (e) {
-      return e.startsOn <= today && (e.endsOn || e.startsOn) >= today &&
-        (!(e.people || []).length || e.people.indexOf(me) !== -1);
+      return e.startsOn <= today && (e.endsOn || e.startsOn) >= today && eventInCalendarOf(e, me);
     });
 
     return {
@@ -16056,7 +16304,7 @@
     (S.events || []).forEach(function (e) {
       var a = e.startsOn; var b = e.endsOn || e.startsOn;
       if (b < from || a > to) return;
-      if ((e.people || []).length && e.people.indexOf(me) === -1) return;
+      if (!eventInCalendarOf(e, me)) return;
       var span = a === b ? [a] : (function () { var d = []; for (var x = a > from ? a : from; x <= b && x <= to; x = addDays(x, 1)) d.push(x); return d; }());
       span.forEach(function (on) {
         out.push({ kind: 'event', on: on, at: e.allDay ? null : (on === a ? e.startsAt : null), to: e.allDay ? null : (on === b ? e.endsAt : null),
@@ -16170,6 +16418,7 @@
         h('button', { class: 'btn', onclick: function () { openFindTime({ forPrincipal: S.schedFor }); } }, [icon('search'), h('span', { text: t('findTime') })]),
         h('button', { class: 'btn', onclick: function () { openBooking(null); } }, [icon('calplus'), h('span', { text: t('bookSlot') })]),
         h('button', { class: 'btn', onclick: function () { openOfficeHours(S.schedFor); } }, [icon('door'), h('span', { text: t('officeHours') })]),
+        !S.schedFor ? h('button', { class: 'btn', onclick: function () { openCalendarCsv({}); } }, [icon('doc'), h('span', { text: t('csvButton') })]) : null,
         h('button', { class: 'btn primary', onclick: function () { openAppointment(null, { on: r.view === 'day' ? r.from : todayIso(), forPrincipal: S.schedFor }); } }, [icon('plus'), h('span', { text: t('apptNew') })]),
       ]),
     ]));
@@ -17266,6 +17515,7 @@
       S.notifs = res[3].notifications;
       S.unread = res[3].unread;
       S.events = res[4].events;
+      S.deptCalendars = res[4].deptCalendars || [];
       S.meetings = (res[5] && res[5].meetings) || [];
       S.colours = res[4].colours;
       routeFromHash();
@@ -20054,7 +20304,7 @@
      */
     Promise.all([
       api('/api/tasks').then(function (d) { S.tasks = d.tasks; }).catch(function () {}),
-      api('/api/events').then(function (d) { S.events = d.events; }).catch(function () {}),
+      api('/api/events').then(function (d) { S.events = d.events; S.deptCalendars = d.deptCalendars || S.deptCalendars || []; }).catch(function () {}),
     ]).then(function () { if (S.user) renderPage(); });
 
     refreshNotifications().then(showPending).catch(function () {});

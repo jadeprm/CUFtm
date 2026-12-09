@@ -11221,5 +11221,115 @@ head('144. The signing history is its own PDF');
   ok('...and never to somebody signed out', res2.status === 401, String(res2.status));
 }
 
+head('145. A ฝ่าย calendar of its own, tags into people\'s schedules, and .csv in and out');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { readDate, readTime, parseCsv } = await import('../lib/calcsv.js');
+  const { DEPARTMENTS: DEPTS } = await import('../lib/departments.js');
+  const otherDept = DEPTS.find((d) => d.key !== 'content' && !d.hidden && !d.parent && d.key !== 'exec').key;
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('deptCal1234');
+  for (const [u, dept, access, head] of [
+    ['DcHead_Con', 'content', 'editor', true],
+    ['DcMem_Con', 'content', 'inner', false],
+    ['DcOut_Other', otherDept, 'inner', false],
+  ]) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, is_head, active, password_hash, password_salt)
+      VALUES (${u}, ${u.split('_')[0]}, ${u}, ${access}, ${dept}, ${head}, true, ${pwHash}, ${pwSalt})
+      ON CONFLICT (username) DO UPDATE SET department = EXCLUDED.department, access = EXCLUDED.access,
+        is_head = EXCLUDED.is_head, active = true, suspended = false,
+        password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt`;
+    await sql`INSERT INTO user_departments (username, department) VALUES (${u}, ${dept}) ON CONFLICT DO NOTHING`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'deptCal1234' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+  await sql`DELETE FROM events WHERE created_by IN ('DcHead_Con', 'DcMem_Con', 'DcOut_Other')`;
+
+  r = await call(eventsApi, '/api/events', { as: 'DcMem_Con' });
+  const memCal = (r.data.deptCalendars || []).find((c) => c.key === 'content');
+  ok('a member is offered their ฝ่าย\'s calendar, without running it', memCal && memCal.manage === false, JSON.stringify(r.data.deptCalendars));
+  r = await call(eventsApi, '/api/events', { as: 'DcHead_Con' });
+  ok('...and its ประธานฝ่าย runs it', (r.data.deptCalendars || []).some((c) => c.key === 'content' && c.manage));
+
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcMem_Con',
+    body: { title: 'DC ซ้อมภายในฝ่าย', startsOn: '2027-01-10', allDay: true, deptCal: 'content' } });
+  ok('a member puts something on their ฝ่าย calendar', r.status === 201 && r.data.event.deptCal === 'content', JSON.stringify(r.data));
+  const dcPlain = r.data.event;
+  r = await call(eventsApi, '/api/events', { as: 'DcOut_Other' });
+  ok('...which nobody outside the ฝ่าย sees, untagged as it is', !r.data.events.some((e) => e.id === dcPlain.id));
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcOut_Other',
+    body: { title: 'DC ไม่ใช่ฝ่ายฉัน', startsOn: '2027-01-11', deptCal: 'content' } });
+  ok('somebody from another ฝ่าย cannot write on it', r.status === 403 && r.data.error === 'NOT_IN_DEPARTMENT', r.data.error);
+
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcHead_Con',
+    body: { title: 'DC ประชุมร่วมกับฝ่ายอื่น', startsOn: '2027-01-12', allDay: false, startsAt: '18:00', endsAt: '19:00',
+            deptCal: 'content', departments: [otherDept] } });
+  const dcOther = r.data.event;
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcHead_Con',
+    body: { title: 'DC นัดคนฝ่ายอื่น', startsOn: '2027-01-13', deptCal: 'content', people: ['DcOut_Other'] } });
+  const dcPerson = r.data.event;
+  r = await call(eventsApi, '/api/events', { as: 'DcOut_Other' });
+  ok('tagging another ฝ่าย puts it in front of its people', r.data.events.some((e) => e.id === dcOther.id));
+  ok('...and so does tagging one person from another ฝ่าย', r.data.events.some((e) => e.id === dcPerson.id));
+
+  r = await call(eventsApi, '/api/events', { method: 'PATCH', as: 'DcMem_Con', body: { id: dcOther.id, title: 'x' } });
+  ok('a member cannot change the ประธานฝ่าย\'s entry', r.status === 403);
+  r = await call(eventsApi, '/api/events', { method: 'PATCH', as: 'DcHead_Con', body: { id: dcPlain.id, place: 'ห้อง 2' } });
+  ok('...but the ประธานฝ่าย may change a member\'s', r.status === 200, r.data.error);
+  ok('...and an edit does not move it off the ฝ่าย calendar', r.data.event.deptCal === 'content' && r.data.event.department === 'content');
+
+  // .csv
+  ok('dates are read as ISO, as d/m/Y, and as พ.ศ.',
+    readDate('2027-01-05') === '2027-01-05' && readDate('5/1/2027') === '2027-01-05' && readDate('05/01/2570') === '2027-01-05' && readDate('31/02/2027') === null);
+  ok('times as 9:00, 9.00 and 0900', readTime('9:00') === '09:00' && readTime('9.30') === '09:30' && readTime('0900') === '09:00' && readTime('') === '' && readTime('25:00') === null);
+  ok('quoted cells keep their commas and line breaks', JSON.stringify(parseCsv('﻿a,b\r\n"x, y","1\n2"\r\n')) === JSON.stringify([['a', 'b'], ['x, y', '1\n2']]));
+
+  let res = await eventsApi(makeRequest('/api/events?do=dept-template&department=content', { as: 'DcMem_Con' }));
+  const tplBytes = Buffer.from(await res.arrayBuffer());
+  let text = tplBytes.toString('utf8');
+  ok('the ฝ่าย template is a .csv anybody can read, with a BOM for Excel',
+    res.status === 200 && tplBytes[0] === 0xef && tplBytes[1] === 0xbb && tplBytes[2] === 0xbf && text.includes('ชื่อ (title)') && text.includes('แท็กฝ่าย (tag_departments)'));
+  res = await eventsApi(makeRequest('/api/events?do=dept-export&department=content', { as: 'DcMem_Con' }));
+  text = await res.text();
+  ok('the ฝ่าย calendar exports, tags included', res.status === 200 && text.includes('DC ประชุมร่วมกับฝ่ายอื่น') && text.includes(otherDept) && text.includes('DcOut_Other'));
+  res = await eventsApi(makeRequest('/api/events?do=dept-export&department=content', { as: 'DcOut_Other' }));
+  ok('...but not to somebody outside it', res.status === 403);
+
+  const deptCsv = 'ชื่อ (title),วันที่ (date),เวลาเริ่ม (start),ถึงวันที่ (end_date),เวลาสิ้นสุด (end),สถานที่ (place),รายละเอียด (description),แท็กคน (tag_people),แท็กฝ่าย (tag_departments)\n' +
+    'DC นำเข้า 1,2027-02-01,18:00,,19:00,ห้อง 1,,DcMem_Con,content\n' +
+    `DC นำเข้า 2,02/02/2570,,03/02/2570,,ลาน,,,${otherDept}\n` +
+    'DC นำเข้าผิด,2027-02-04,,,,,,nobody_such,\n';
+  r = await call(eventsApi, '/api/events?do=dept-import', { method: 'POST', as: 'DcMem_Con', body: { department: 'content', csv: deptCsv, dryRun: true } });
+  ok('importing a whole file is for the ประธานฝ่าย', r.status === 403 && r.data.error === 'NOT_DEPARTMENT_HEAD', r.data.error);
+  r = await call(eventsApi, '/api/events?do=dept-import', { method: 'POST', as: 'DcHead_Con', body: { department: 'content', csv: deptCsv, dryRun: true } });
+  ok('a dry run says what it would do, row by row',
+    r.status === 200 && r.data.added === 2 && r.data.errors === 1 && r.data.rows.find((x) => x.line === 4)?.reason === 'UNKNOWN_PEOPLE', JSON.stringify(r.data));
+  ok('...and writes nothing', (await sql`SELECT count(*)::int AS n FROM events WHERE title LIKE 'DC นำเข้า%'`)[0].n === 0);
+  r = await call(eventsApi, '/api/events?do=dept-import', { method: 'POST', as: 'DcHead_Con', body: { department: 'content', csv: deptCsv } });
+  ok('the real import adds them to the ฝ่าย calendar, with their tags', r.status === 200 && r.data.added === 2 &&
+    r.data.events.some((e) => e.title === 'DC นำเข้า 1' && e.deptCal === 'content' && e.people.includes('DcMem_Con') && e.startsAt === '18:00') &&
+    r.data.events.some((e) => e.title === 'DC นำเข้า 2' && e.allDay && e.endsOn === '2027-02-03' && e.departments.includes(otherDept)), JSON.stringify(r.data.rows));
+  r = await call(eventsApi, '/api/events?do=dept-import', { method: 'POST', as: 'DcHead_Con', body: { department: 'content', csv: deptCsv } });
+  ok('the same file again adds nothing twice', r.data.added === 0 && r.data.exists === 2, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=dept-import', { method: 'POST', as: 'DcHead_Con', body: { department: 'content', csv: 'foo,bar\n1,2\n' } });
+  ok('a file without title and date columns is refused, saying which', r.status === 400 && r.data.error === 'CSV_BAD_HEADER' && r.data.missing.includes('title'));
+
+  res = await calApi(makeRequest('/api/calendar?do=csv-template', { as: 'DcOut_Other' }));
+  ok('the personal template downloads', res.status === 200 && (await res.text()).includes('เวลาเริ่ม (start)'));
+  const mineCsv = 'title,date,start,end,place,note,kind\nDC นัดส่วนตัว,2027-01-20,9:00,10.30,บ้าน,,personal\nDC ไม่มีเวลา,2027-01-21,,,,,\n';
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'DcOut_Other', body: { csv: mineCsv } });
+  ok('rows become my appointments; one without times is refused, saying why',
+    r.status === 200 && r.data.added === 1 && r.data.rows.find((x) => x.line === 3)?.reason === 'BAD_TIME', JSON.stringify(r.data));
+  res = await calApi(makeRequest('/api/calendar?do=csv-export&from=2027-01-01&to=2027-03-01', { as: 'DcOut_Other' }));
+  text = await res.text();
+  ok('my export has my appointments and what is tagged to me, but not what is not',
+    text.includes('DC นัดส่วนตัว') && text.includes('09:00') && text.includes('DC นัดคนฝ่ายอื่น') && text.includes('DC ประชุมร่วมกับฝ่ายอื่น') &&
+    text.includes('dept:content') && !text.includes('DC ซ้อมภายในฝ่าย'));
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'DcOut_Other', body: { csv: text, dryRun: true } });
+  ok('importing my own export again adds nothing, and leaves the ฝ่าย rows alone',
+    r.data.added === 0 && r.data.exists === 1 && r.data.skipped >= 2, JSON.stringify(r.data));
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
