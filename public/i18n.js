@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-09b';
+window.STRINGS_VERSION = '2026-12-09c';
 
 window.STRINGS = {
   th: {
@@ -362,6 +362,10 @@ window.STRINGS = {
     deptCalAdd: 'เพิ่มในปฏิทินฝ่าย',
     deptCalNew: 'เพิ่มในปฏิทินของ%d',
     deptCalWhy: 'ปฏิทินของทั้งฝ่าย แยกจากตารางส่วนตัว คนในฝ่ายเห็นทุกรายการที่นี่ รายการจะเข้าไปอยู่ในตารางของฉันของใครก็ต่อเมื่อแท็กคนนั้น หรือแท็กฝ่ายที่เขาอยู่ (ทั้งฝ่ายนี้ ฝ่ายอื่น หรือคนจากฝ่ายอื่นก็ได้)',
+    userManage: 'จัดการ',
+    driveWhyExpired: 'สิทธิ์ที่เชื่อม Google Drive ไว้หมดอายุหรือถูกยกเลิก กด "เชื่อม Google Drive ใหม่" แล้วล็อกอินบัญชีเก็บเอกสารอีกครั้ง ถ้าหมดอายุซ้ำทุก 7 วัน แปลว่าแอปใน Google Cloud ยังอยู่โหมด Testing ให้เปลี่ยน OAuth consent screen เป็น In production',
+    driveReconnect: 'เชื่อม Google Drive ใหม่',
+    driveReconnectWhy: 'ล็อกอินบัญชีเก็บเอกสารอีกครั้ง ใช้เมื่อ Google แจ้งว่าสิทธิ์หมดอายุ (invalid_grant)',
     deptCalWhyMember: 'ปฏิทินของทั้งฝ่าย แยกจากตารางส่วนตัว เฉพาะประธานฝ่าย (หรือผู้ดูแลฝ่าย) เพิ่มรายการได้ ถ้าอยากให้ลงอะไร บอกประธานฝ่ายของคุณ',
     mtgKind: 'ประเภทการประชุม',
     mtgKindNormal: 'นัดประชุมทั่วไป',

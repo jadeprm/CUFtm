@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-09b';
+  var APP_VERSION = '2026-12-09c';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -12108,7 +12108,7 @@
   function driveReasonText(f) {
     if (!f) return '';
     var key = {
-      DRIVE_REFUSED: 'driveWhyRefused', DRIVE_UNREACHABLE: 'driveWhyUnreachable',
+      DRIVE_REFUSED: 'driveWhyRefused', DRIVE_UNREACHABLE: 'driveWhyUnreachable', DRIVE_TOKEN_EXPIRED: 'driveWhyExpired',
       NO_FILE: 'driveWhyNoFile', NOT_CONFIGURED: 'healthDriveOff',
     }[f.reason] || (String(f.reason || '').indexOf('KEPT_') === 0 ? 'driveWhyKept' : '');
     var text = key ? t(key) : String(f.reason || '');
@@ -12116,6 +12116,42 @@
     var m = detail.match(/"message"\s*:\s*"([^"]{1,160})"/);
     if (m) detail = m[1];
     return text + (detail ? ' (' + detail.slice(0, 160) + ')' : '');
+  }
+
+  /**
+   * One "จัดการ" button per person instead of a column of seven.
+   *
+   * The buttons stacked one under another made every row taller than the
+   * screen and ran off its right edge. The menu is placed with fixed
+   * coordinates so the table's scrolling box cannot clip it.
+   */
+  function userActions(buttons) {
+    var items = buttons.filter(Boolean);
+    var menu = h('div', { class: 'u-menu', role: 'menu', hidden: true }, items);
+    var btn = h('button', { type: 'button', class: 'btn sm u-menu-btn', 'aria-haspopup': 'menu', text: t('userManage') + ' \u25be' });
+    function close() {
+      menu.hidden = true;
+      document.removeEventListener('click', away, true);
+      window.removeEventListener('scroll', close, true);
+    }
+    function away(e) { if (!menu.contains(e.target) && e.target !== btn) close(); }
+    btn.addEventListener('click', function () {
+      if (!menu.hidden) { close(); return; }
+      document.querySelectorAll('.u-menu').forEach(function (m) { m.hidden = true; });
+      menu.hidden = false;
+      var r = btn.getBoundingClientRect();
+      var w = menu.offsetWidth;
+      var top = r.bottom + 4;
+      if (top + menu.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - menu.offsetHeight - 4);
+      menu.style.top = top + 'px';
+      menu.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+      setTimeout(function () {
+        document.addEventListener('click', away, true);
+        window.addEventListener('scroll', close, true);
+      }, 0);
+    });
+    items.forEach(function (b) { b.addEventListener('click', function () { setTimeout(close, 0); }); });
+    return h('div', { class: 'u-actions' }, [btn, menu]);
   }
 
   function pageAdmin(main) {
@@ -12281,6 +12317,13 @@
           lines.push(h('div', { class: 'health-act' }, [
             h('small', { class: 'hint', text: t('driveLinkedBy') +
               (d.driveLinkedAt ? ' · ' + new Date(d.driveLinkedAt).toLocaleDateString(S.lang === 'th' ? 'th-TH' : 'en-GB') : '') }),
+            // Connecting again replaces the saved permission in place, which
+            // is the whole fix when Google says it has expired.
+            d.driveMayConnect ? h('a', {
+              class: 'btn sm primary', href: './api/auth?do=drive-start',
+              text: t('driveReconnect'), title: t('driveReconnectWhy'),
+              onclick: function (e) { e.stopPropagation(); },
+            }) : null,
             d.driveMayConnect ? h('button', {
               class: 'btn ghost sm danger', text: t('driveDisconnect'),
               onclick: function (e) {
@@ -12481,8 +12524,9 @@
               class: 'u-email', style: 'display:block;color:var(--ink-faint)',
               text: u.email ? u.email + (u.emailVerified ? ' \u2713' : '') : t('noEmailYet'),
             }) : null,
+            status.length ? h('div', { class: 'u-status' }, status) : null,
             sum,
-          ]),
+          ].filter(Boolean)),
           h('span', { class: 'u-caret', 'aria-hidden': 'true', text: '\u203a' }),
         ])]),
         // The labels are for a phone, where each row becomes a card and the
@@ -12494,12 +12538,9 @@
         ].filter(Boolean)),
         h('td', { dataset: { label: t('deptAccess') } }, [deptCell]),
         h('td', { dataset: { label: t('isHead') }, style: 'text-align:center' }, [headCb]),
-        status.length
-          ? h('td', {}, [h('div', { style: 'display:flex;gap:4px;flex-wrap:wrap' }, status)])
-          : h('td', {}),
-        h('td', {}, [h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap' }, blocked
+        h('td', { class: 'u-act-cell' }, blocked
           ? [h('small', { style: 'color:var(--ink-faint)', text: errText(blocked) })]
-          : [
+          : [userActions([
             h('button', {
               class: 'btn sm', text: t('editProfile'),
               onclick: function () { openEditProfile(u); },
@@ -12604,7 +12645,7 @@
           h('th', { text: t('displayName') }), h('th', { text: t('accessLevel') }),
           h('th', { text: t('position') }), h('th', { text: t('deptAccess') }),
           h('th', { text: t('isHead'), style: 'text-align:center' }),
-          h('th', { text: '' }), h('th', { text: '' }),
+          h('th', { text: '' }),
         ])]),
         h('tbody', {}, rows),
       ]),

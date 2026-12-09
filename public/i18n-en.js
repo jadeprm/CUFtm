@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-09b';
+window.STRINGS_EN_VERSION = '2026-12-09c';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -347,6 +347,10 @@ Object.assign(window.STRINGS, {
     deptCalAdd: 'Add to department calendar',
     deptCalNew: 'Add to %d calendar',
     deptCalWhy: 'The whole department\'s calendar, kept apart from personal schedules. Everyone in the department sees every entry here; an entry reaches someone\'s own schedule only when it tags them or a department they are in (this one, another one, or people from anywhere).',
+    userManage: 'Manage',
+    driveWhyExpired: 'The saved Google Drive permission has expired or been revoked. Press "Reconnect Google Drive" and sign in to the archive account again. If it expires every 7 days, the Google Cloud app is still in Testing: set its OAuth consent screen to In production.',
+    driveReconnect: 'Reconnect Google Drive',
+    driveReconnectWhy: 'Sign in to the archive account again; use this when Google says the permission expired (invalid_grant).',
     deptCalWhyMember: 'The whole department\'s calendar, kept apart from personal schedules. Only the department head (or whoever runs the department) can add entries; ask them to put something on it.',
     mtgKind: 'Meeting type',
     mtgKindNormal: 'Regular meeting',

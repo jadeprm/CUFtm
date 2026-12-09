@@ -3109,3 +3109,19 @@ body[data-page="secdesk"] { --page: var(--f-teal); }
 .pt-row .pt-who { display: flex; flex-wrap: wrap; gap: .3rem; }
 .chip-x { border: 0; background: none; cursor: pointer; padding: 0 .15rem; font-size: 1rem; line-height: 1; color: inherit; }
 @media (max-width: 640px) { .pt-row { grid-template-columns: 1fr; } }
+
+/* จัดการผู้ใช้: one menu per person, so rows stay one or two lines tall */
+.users-table .u-act-cell { width: 1%; white-space: nowrap; text-align: right; }
+.users-table .u-status { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.users-table .u-status .chip { font-size: 11px; padding: 1px 6px; }
+.u-menu { position: fixed; z-index: 1000; min-width: 12rem; display: grid; gap: 2px; padding: 6px;
+  background: var(--surface, #fff); border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 10px;
+  box-shadow: 0 8px 28px rgba(0,0,0,.16); }
+.u-menu[hidden] { display: none; }
+.u-menu .btn { justify-content: flex-start; text-align: left; width: 100%; border-color: transparent; background: none; white-space: nowrap; }
+.u-menu .btn:hover { background: var(--surface-2, rgba(0,0,0,.05)); }
+@media (min-width: 721px) {
+  .users-table .access-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .users-table .access-cell select { width: auto; max-width: 11rem; }
+  .users-table td { vertical-align: middle; }
+}

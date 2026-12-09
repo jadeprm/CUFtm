@@ -11,6 +11,11 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-09 (c) — compact member list · clearer Drive "expired" error with reconnect · version `2026-12-09c`
+
+* **จัดการผู้ใช้.** The seven per-person buttons (แก้โปรไฟล์, แก้ username, ตั้งเป็นเลขาประธาน, ระงับการใช้งาน…) are now one "จัดการ ▾" menu (`userActions` in `public/app.js`, fixed-position so the table's scroll box cannot clip it). Status chips moved under the name; department chips and pickers sit on one line where they fit. Rows went from ~270px to ~80px and nothing runs off the right edge.
+* **Drive.** When Google answers `invalid_grant` ("Token has been expired or revoked"), `lib/drive.js` now reports `DRIVE_TOKEN_EXPIRED` instead of "cannot reach Google", and the admin page explains it and offers **เชื่อม Google Drive ใหม่** beside ยกเลิกการเชื่อม (connecting again replaces the saved permission). The production failure on 10/12 was this: linked 27/11, expired after seven days — the signature of an OAuth app still in **Testing**; publish the consent screen (In production) so it does not recur.
+
 ## 2026-12-09 (b) — การประชุมสามัญ (proposed agenda, Pres Team approval) · ปฏิทินฝ่าย for heads only · version `2026-12-09b`
 
 * **ปฏิทินฝ่าย: only the ประธานฝ่าย adds.** `POST /api/events` with `deptCal` now needs `mayManageDeptCalendar` (is_head, Editor+ in that ฝ่าย, co-admin, admin); a member gets `NOT_DEPARTMENT_HEAD`, somebody outside `NOT_IN_DEPARTMENT`. Members still see the calendar; the add button is hidden for them and the hint tells them to ask their head.
