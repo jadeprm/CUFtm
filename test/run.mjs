@@ -11458,5 +11458,183 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
 }
 
+head('SEC-3. External signers: who may move the address, how often mail goes, how big a signature may be');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { createHash } = await import('node:crypto');
+  const zlib = await import('node:zlib');
+  const { stampSignatures, signaturePngProblem } = await import('../lib/pdfsign.js');
+
+  // Fresh sessions of our own, so nothing earlier in the run decides who we are.
+  const s3Login = async (username, label) => {
+    const pw = `sec3Pw-${label}-1`;
+    const { hash, salt } = await hashPassword(pw);
+    await sql`UPDATE users SET password_hash = ${hash}, password_salt = ${salt}, active = true, suspended = false
+               WHERE username = ${username}`;
+    const res = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username, password: pw }, remember: label });
+    return res.status === 200;
+  };
+  ok('SEC-3 sessions start',
+    (await s3Login('Jade_Pres', 's3admin')) && (await s3Login('Kungking_HeadCon', 's3owner')) &&
+    (await s3Login('Sunday_Sec', 's3sec')) && (await s3Login('Kluayhom_HeadMerchant', 's3other')));
+
+  // A tiny PNG whose header claims a huge canvas: a few hundred bytes on the wire.
+  const pngChunk = (type, data) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+    let crc = 0xffffffff;
+    for (const byte of body) {
+      crc ^= byte;
+      for (let k = 0; k < 8; k++) crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+    }
+    const c = Buffer.alloc(4); c.writeUInt32BE((crc ^ 0xffffffff) >>> 0);
+    return Buffer.concat([len, body, c]);
+  };
+  const pngOf = (w, h) => {
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 6;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk('IHDR', ihdr),
+      pngChunk('IDAT', zlib.deflateSync(Buffer.alloc(64))),
+      pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const bomb = pngOf(10000, 10000);
+  ok('the bomb is small on the wire', bomb.length < 1024, String(bomb.length));
+  ok('the header check refuses it', signaturePngProblem(bomb) === 'PNG_TOO_LARGE');
+  ok('...a long thin one too', signaturePngProblem(pngOf(30000, 10)) === 'PNG_TOO_LARGE');
+  ok('...and a header with no IHDR is not a PNG',
+    signaturePngProblem(Buffer.concat([bomb.subarray(0, 12), Buffer.from('JUNK'), bomb.subarray(16)])) === 'NOT_A_PNG');
+  ok('what the pads produce passes', signaturePngProblem(pngOf(900, 300)) === null &&
+    signaturePngProblem(pngOf(900, 900)) === null && signaturePngProblem(Buffer.from(sigPng, 'base64')) === null);
+
+  const { STAMP_PNG_LIMITS } = await import('../lib/pdfsign.js');
+  ok('a tall scan saved before the check still stamps, the bomb still does not',
+    signaturePngProblem(pngOf(900, 2100), STAMP_PNG_LIMITS) === null &&
+    signaturePngProblem(bomb, STAMP_PNG_LIMITS) === 'PNG_TOO_LARGE');
+
+  let s3 = await call(docsApi, '/api/documents?do=signature', { method: 'POST', as: 's3other', body: { png: bomb.toString('base64') } });
+  ok('a saved signature that declares 10000x10000 is refused', s3.status === 400 && s3.data.error === 'PNG_TOO_LARGE', JSON.stringify(s3.data));
+  s3 = await call(docsApi, '/api/documents?do=signature', { method: 'POST', as: 's3other', body: { png: sigPng } });
+  ok('...a real one still saves', s3.status === 200 && s3.data.width === 420, JSON.stringify(s3.data));
+
+  // An old oversized signature already in the table is skipped, not inflated.
+  const stamped = await stampSignatures(Buffer.from(await makePdf(1), 'base64'),
+    [{ page: 1, x: 0.5, y: 0.5, w: 0.2, h: 0.1, png: bomb, username: 'legacy' }]);
+  ok('the stamper skips an oversized image instead of inflating it',
+    stamped.placed.length === 0 && stamped.skipped[0]?.reason === 'IMAGE_TOO_LARGE', JSON.stringify(stamped.skipped));
+
+  // A letter by Kungking whose next step is an outside signer.
+  const s3Doc = `sec3doc${Date.now()}`;
+  const s3Step = `${s3Doc}x`;
+  await sql`INSERT INTO documents (id, title, created_by, stage) VALUES (${s3Doc}, 'SEC-3 letter', 'Kungking_HeadCon', 'approving')`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, username, state, signs)
+            VALUES (${s3Doc + 'a'}, ${s3Doc}, 0, 'author', 'Kungking_HeadCon', 'approved', true)`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, state, signs, ext_name, ext_email, page, x, y, w, h)
+            VALUES (${s3Step}, ${s3Doc}, 1, 'external', 'waiting', true, 'Dr. Outside', 'outside@example.org', 1, 0.5, 0.5, 0.2, 0.1)`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, username, state, signs)
+            VALUES (${s3Doc + 'z'}, ${s3Doc}, 2, 'secretary', 'Sunday_Sec', 'waiting', false)`;
+  await sql`DELETE FROM ext_rate_limits WHERE ip LIKE 'user:%'`;
+
+  s3 = await call(docsApi, `/api/documents?id=${s3Doc}`, { as: 's3sec' });
+  ok('a secretary may still resend but is not offered the address change',
+    s3.data.mayManageExt === true && s3.data.mayEditExtEmail === false, JSON.stringify([s3.status, s3.data.mayManageExt, s3.data.mayEditExtEmail]));
+
+  s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3sec',
+    body: { id: s3Doc, stepId: s3Step, email: 'attacker@example.net' } });
+  ok('a secretary cannot change the outside signer\'s address',
+    s3.status === 403 && s3.data.error === 'EXT_EMAIL_OWNER_ONLY', JSON.stringify(s3.data));
+  s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3other',
+    body: { id: s3Doc, stepId: s3Step, email: 'attacker@example.net' } });
+  ok('...nor can somebody with no part in it', s3.status === 403, JSON.stringify(s3.data));
+  const [unmoved] = await sql`SELECT ext_email FROM doc_steps WHERE id = ${s3Step}`;
+  ok('...and the address is untouched', unmoved.ext_email === 'outside@example.org', unmoved.ext_email);
+
+  await sql`UPDATE doc_steps SET token_hash = 'oldlinkhash' WHERE id = ${s3Step}`;
+  s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3owner',
+    body: { id: s3Doc, stepId: s3Step, email: 'right@example.org' } });
+  ok('the letter\'s creator can change it', s3.status === 200 && s3.data.email === 'right@example.org', JSON.stringify(s3.data));
+  const [moved] = await sql`SELECT ext_email, token_hash FROM doc_steps WHERE id = ${s3Step}`;
+  ok('...the link sent to the old address no longer works', moved.token_hash !== 'oldlinkhash');
+  const [changedEv] = await sql`SELECT * FROM doc_events WHERE doc_id = ${s3Doc} AND kind = 'ext_email_changed'`;
+  ok('...the history records it, old and new, and the notice to the old address',
+    changedEv && changedEv.username === 'Kungking_HeadCon' && changedEv.detail.includes('outside@example.org') &&
+    changedEv.detail.includes('right@example.org') && changedEv.detail.includes('แจ้งอีเมลเดิม'), changedEv?.detail);
+  s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3admin',
+    body: { id: s3Doc, stepId: s3Step, email: 'admin-fixed@example.org' } });
+  ok('an admin can change it too', s3.status === 200, JSON.stringify(s3.data));
+
+  // A later step whose link never went out: fixing its address tells nobody.
+  const s3Later = `${s3Doc}y`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, state, signs, ext_name, ext_email)
+            VALUES (${s3Later}, ${s3Doc}, 3, 'external', 'waiting', false, 'Typo Person', 'typo@example.org')`;
+  s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3owner',
+    body: { id: s3Doc, stepId: s3Later, email: 'fixed@example.org' } });
+  const [laterEv] = await sql`SELECT detail FROM doc_events WHERE doc_id = ${s3Doc} AND kind = 'ext_email_changed'
+                               AND detail LIKE '%typo@example.org%'`;
+  ok('an address fixed before its link went out is not mailed about',
+    s3.status === 200 && s3.data.oldNotified === false && laterEv?.detail.includes('ยังไม่เคยส่งลิงก์'), laterEv?.detail);
+
+  // Resending is rationed per step and per member.
+  s3 = await call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3sec', body: { id: s3Doc, stepId: s3Step } });
+  ok('the first resend goes', s3.status === 200, JSON.stringify(s3.data));
+  s3 = await call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3owner', body: { id: s3Doc, stepId: s3Step } });
+  ok('a second one straight after is held back, whoever presses',
+    s3.status === 429 && s3.data.error === 'RESEND_TOO_SOON' && s3.data.waitMinutes > 0, JSON.stringify(s3.data));
+  const resends = await sql`SELECT 1 FROM doc_events WHERE doc_id = ${s3Doc} AND kind = 'resent'`;
+  ok('...and only one resend reached the history', resends.length === 1, String(resends.length));
+  await sql`UPDATE doc_steps SET ext_resent_at = now() - interval '16 minutes' WHERE id = ${s3Step}`;
+  s3 = await call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3sec', body: { id: s3Doc, stepId: s3Step } });
+  ok('...after the wait it goes again', s3.status === 200, JSON.stringify(s3.data));
+
+  // Five presses at once: the step row decides, so exactly one goes out.
+  await sql`UPDATE doc_steps SET ext_resent_at = NULL WHERE id = ${s3Step}`;
+  const burst = await Promise.all([1, 2, 3, 4, 5].map(() =>
+    call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3owner', body: { id: s3Doc, stepId: s3Step } })));
+  ok('five resends at the same moment send one mail',
+    burst.filter((x) => x.status === 200).length === 1 && burst.filter((x) => x.data.error === 'RESEND_TOO_SOON').length === 4,
+    JSON.stringify(burst.map((x) => x.status)));
+
+  await sql`UPDATE doc_steps SET ext_resent_at = NULL WHERE id = ${s3Step}`;
+  for (let i = 0; i < 8; i++) await sql`INSERT INTO ext_rate_limits (ip, bucket) VALUES ('user:Sunday_Sec', 'ext_mail')`;
+  s3 = await call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3sec', body: { id: s3Doc, stepId: s3Step } });
+  ok('a member who has sent ten an hour is stopped', s3.status === 429 && s3.data.error === 'TOO_MANY_RESENDS', JSON.stringify(s3.data));
+  s3 = await call(docsApi, '/api/documents?do=ext-resend', { method: 'POST', as: 's3owner', body: { id: s3Doc, stepId: s3Step } });
+  ok('...while somebody else still may', s3.status === 200, JSON.stringify(s3.data));
+
+  // The outside signer's own page refuses the bomb, and the letter is not stuck.
+  const rawTok = 'sec3-token-' + 'x'.repeat(40);
+  await sql`UPDATE doc_steps SET token_hash = ${createHash('sha256').update(rawTok).digest('hex')},
+              token_expires_at = now() + interval '1 day' WHERE id = ${s3Step}`;
+  s3 = await call(docsApi, '/api/documents?do=ext-act', { method: 'POST',
+    body: { token: rawTok, decision: 'approve', consent: true, signaturePng: bomb.toString('base64') } });
+  ok('an outside signer\'s 10000x10000 signature is refused',
+    s3.status === 400 && s3.data.error === 'PNG_TOO_LARGE', JSON.stringify(s3.data));
+  const [still] = await sql`SELECT state, ext_sig_png, token_hash FROM doc_steps WHERE id = ${s3Step}`;
+  ok('...nothing was written, and the link still works', still.state === 'waiting' && !still.ext_sig_png && Boolean(still.token_hash));
+
+  // The inline pad on the approve button refuses it too.
+  const s3Doc2 = `sec3doc2${Date.now()}`;
+  await sql`INSERT INTO documents (id, title, created_by, stage) VALUES (${s3Doc2}, 'SEC-3 inline', 'Kungking_HeadCon', 'approving')`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, username, state, signs, page, x, y, w, h)
+            VALUES (${s3Doc2 + 'a'}, ${s3Doc2}, 0, 'director', 'Kluayhom_HeadMerchant', 'waiting', true, 1, 0.5, 0.5, 0.2, 0.1)`;
+  await sql`DELETE FROM signatures WHERE username = 'Kluayhom_HeadMerchant'`;
+  s3 = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 's3other',
+    body: { id: s3Doc2, signaturePng: bomb.toString('base64'), saveSignature: true } });
+  ok('the inline pad refuses a 10000x10000 signature', s3.status === 400 && s3.data.error === 'PNG_TOO_LARGE', JSON.stringify(s3.data));
+  const [noSig] = await sql`SELECT 1 FROM signatures WHERE username = 'Kluayhom_HeadMerchant'`;
+  ok('...and saved nothing', !noSig);
+
+  ok('the new error codes have words in both languages',
+    ['PNG_TOO_LARGE', 'RESEND_TOO_SOON', 'TOO_MANY_RESENDS', 'EXT_EMAIL_OWNER_ONLY'].every((code) => thSrc.includes(`${code}: 'err`)) &&
+    ['errPngTooLarge', 'errResendTooSoon', 'errTooManyResends', 'errExtEmailOwnerOnly', 'docEvExtEmailChanged']
+      .every((key) => thSrc.includes(`${key}:`) && enSrc.includes(`${key}:`)));
+
+  await sql`DELETE FROM doc_events WHERE doc_id IN (${s3Doc}, ${s3Doc2})`;
+  await sql`DELETE FROM doc_steps WHERE doc_id IN (${s3Doc}, ${s3Doc2})`;
+  await sql`DELETE FROM documents WHERE id IN (${s3Doc}, ${s3Doc2})`;
+  await sql`DELETE FROM ext_rate_limits WHERE ip LIKE 'user:%'`;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

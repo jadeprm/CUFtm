@@ -20,11 +20,11 @@ import {
   actsForOrSelf, assistingPrincipals, canAssistPrincipal, notifyAssistantsOf,
 } from '../lib/assistants.js';
 import {
-  stampSignatures, inspectPdf, looksLikePdf, looksLikePng, pngSize, BOX_KINDS,
+  stampSignatures, inspectPdf, looksLikePdf, pngSize, signaturePngProblem, BOX_KINDS,
   formatThaiDate, sha256Buffer, buildAuditTrailPdf,
 } from '../lib/pdfsign.js';
 import { sendMail } from '../lib/mail.js';
-import { externalSignEmailHtml } from '../lib/templates.js';
+import { externalSignEmailHtml, externalEmailChangedHtml } from '../lib/templates.js';
 import { archiveDocument } from '../lib/docarchive.js';
 import { sendToMany, unreadCount } from '../lib/push.js';
 import { lineConfigured, push as linePush, pageLink } from '../lib/line.js';
@@ -446,9 +446,8 @@ async function oneDocument(sql, me, id) {
         jobTitle: isExt ? (st.ext_position || '') : (prof?.position || ''),
       };
     }),
-    mayManageExt: doc.created_by === me.username ||
-      Boolean(doc.on_behalf_of && (doc.on_behalf_of === me.username || canAssistPrincipal(me, doc.on_behalf_of, 'documents'))) ||
-      isSecretary(me) || me.access === 'admin' || me.access === 'coadmin',
+    mayManageExt: canManageExternal(me, doc),
+    mayEditExtEmail: canChangeExternalEmail(me, doc),
     events: events.map((e) => ({
       id: e.id, at: e.at, kind: e.kind, username: e.username,
       actor: e.actor || e.username || null, detail: e.detail, ip: e.ip || null,
@@ -628,7 +627,8 @@ async function mySignature(sql, me) {
 async function saveSignature(sql, me, body) {
   const got = fromBase64(body.png, MAX_PNG);
   if (got.error) return json({ error: got.error, limit: got.limit }, 400);
-  if (!looksLikePng(got.buffer)) return json({ error: 'NOT_A_PNG' }, 400);
+  const problem = signaturePngProblem(got.buffer);
+  if (problem) return json({ error: problem }, 400);
 
   const size = pngSize(got.buffer);
   await sql`
@@ -1344,7 +1344,8 @@ async function approve(sql, me, body, request = null) {
     if (!signature && !standingIn && body.signaturePng) {
       const gotPng = fromBase64(body.signaturePng, MAX_PNG);
       if (gotPng.error) return json({ error: gotPng.error }, 400);
-      if (!looksLikePng(gotPng.buffer)) return json({ error: 'NOT_A_PNG' }, 400);
+      const problem = signaturePngProblem(gotPng.buffer);
+      if (problem) return json({ error: problem }, 400);
       signature = gotPng.buffer;
       if (body.saveSignature !== false) {
         const dim = pngSize(gotPng.buffer);
@@ -2815,7 +2816,8 @@ async function extAct(sql, request, body) {
   if (willSign) {
     const gotPng = fromBase64(body.signaturePng, MAX_PNG);
     if (gotPng.error) return json({ error: gotPng.error }, 400);
-    if (!looksLikePng(gotPng.buffer)) return json({ error: 'NOT_A_PNG' }, 400);
+    const problem = signaturePngProblem(gotPng.buffer);
+    if (problem) return json({ error: problem }, 400);
     sigPng = gotPng.buffer;
   }
 
@@ -2902,6 +2904,56 @@ function canManageExternal(me, doc) {
     isSecretary(me) || me.access === 'admin' || me.access === 'coadmin';
 }
 
+/**
+ * Who may point an external step at a different inbox. The address is the
+ * external signer's whole identity — the link goes there and the name printed
+ * under the signature stays the same — so only the letter's own creator, the
+ * principal it was written for, or an admin may change it; not every
+ * secretary or assistant who can resend.
+ */
+function canChangeExternalEmail(me, doc) {
+  return doc.created_by === me.username ||
+    Boolean(doc.on_behalf_of && doc.on_behalf_of === me.username) ||
+    me.access === 'admin';
+}
+
+/**
+ * Signing invitations and notices go from the verified domain to an address a
+ * member typed, so they are rationed:
+ *  - one resend per external step every EXT_RESEND_STEP_MINUTES, claimed with
+ *    a conditional UPDATE on the step row so two presses at once cannot both
+ *    win;
+ *  - EXT_MAIL_PER_USER_HOUR external mails an hour per member across every
+ *    letter (resends, and both mails an address change sends). Hits live in
+ *    ext_rate_limits beside the signing page's IP limits, keyed `user:<name>`;
+ *    cron clears anything over an hour old.
+ * A send that fails at the provider gives its budget back, so an outage does
+ * not lock anybody out; with mail not configured at all nothing is refunded.
+ */
+const EXT_RESEND_STEP_MINUTES = 15;
+const EXT_MAIL_PER_USER_HOUR = 10;
+const MAIL_NEVER_LEFT = new Set(['MAIL_REFUSED', 'MAIL_UNREACHABLE']);
+
+async function takeUserMailBudget(sql, me, mails) {
+  if (mails <= 0) return null;
+  const key = `user:${me.username}`;
+  const [{ count }] = await sql`
+    SELECT count(*)::int AS count FROM ext_rate_limits
+     WHERE ip = ${key} AND bucket = 'ext_mail' AND hit_at > now() - interval '1 hour'`;
+  if (count + mails > EXT_MAIL_PER_USER_HOUR) return { error: 'TOO_MANY_RESENDS', limit: EXT_MAIL_PER_USER_HOUR };
+  for (let i = 0; i < mails; i++) {
+    await sql`INSERT INTO ext_rate_limits (ip, bucket) VALUES (${key}, 'ext_mail')`;
+  }
+  return null;
+}
+
+async function refundUserMail(sql, me) {
+  await sql`
+    DELETE FROM ext_rate_limits WHERE id = (
+      SELECT id FROM ext_rate_limits WHERE ip = ${`user:${me.username}`} AND bucket = 'ext_mail'
+       ORDER BY hit_at DESC LIMIT 1)`;
+}
+
 async function extResend(sql, me, body, request = null) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
@@ -2914,8 +2966,29 @@ async function extResend(sql, me, body, request = null) {
   if (step.state !== 'waiting') return json({ error: 'ALREADY_ACTED' }, 400);
   if (pendingStep(steps)?.id !== step.id) return json({ error: 'EXT_NOT_READY' }, 409);
 
+  const [claimed] = await sql`
+    UPDATE doc_steps SET ext_resent_at = now()
+     WHERE id = ${step.id}
+       AND (ext_resent_at IS NULL OR ext_resent_at <= now() - make_interval(mins => ${EXT_RESEND_STEP_MINUTES}))
+     RETURNING id`;
+  if (!claimed) {
+    const [row] = await sql`SELECT ext_resent_at FROM doc_steps WHERE id = ${step.id}`;
+    const waitMs = new Date(row?.ext_resent_at || Date.now()).getTime() + EXT_RESEND_STEP_MINUTES * 60000 - Date.now();
+    return json({ error: 'RESEND_TOO_SOON', waitMinutes: Math.max(1, Math.ceil(waitMs / 60000)) }, 429);
+  }
+  const giveBackStep = () => sql`UPDATE doc_steps SET ext_resent_at = ${step.ext_resent_at || null} WHERE id = ${step.id}`;
+  const limited = await takeUserMailBudget(sql, me, 1);
+  if (limited) {
+    await giveBackStep();
+    return json(limited, 429);
+  }
+
   const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
   const sent = await issueExternalInvite(sql, doc, step, uploader || me);
+  if (!sent.ok && MAIL_NEVER_LEFT.has(sent.error)) {
+    await giveBackStep();
+    await refundUserMail(sql, me);
+  }
   await note(sql, doc.id, 'resent', me.username, `ส่งลิงก์ใหม่ให้ ${step.ext_name} <${step.ext_email}>`, { request });
   return json({ ok: true, emailSent: sent.ok, mailError: sent.error, expiresAt: sent.expiresAt });
 }
@@ -2924,7 +2997,7 @@ async function extUpdateEmail(sql, me, body, request = null) {
   const found = await loadFor(sql, clean(body.id, 64));
   if (!found) return json({ error: 'NO_SUCH_DOCUMENT' }, 404);
   const { doc, steps } = found;
-  if (!canManageExternal(me, doc)) return json({ error: 'NOT_ALLOWED' }, 403);
+  if (!canChangeExternalEmail(me, doc)) return json({ error: 'EXT_EMAIL_OWNER_ONLY' }, 403);
   if (doc.stage === 'rejected' || doc.stage === 'sent') return json({ error: 'ALREADY_SENT' }, 400);
 
   const step = steps.find((s) => s.id === clean(body.stepId, 64) && s.role === 'external');
@@ -2933,18 +3006,62 @@ async function extUpdateEmail(sql, me, body, request = null) {
 
   const nextEmail = clean(body.email, 200);
   if (!EMAIL_RE.test(nextEmail)) return json({ error: 'BAD_EMAIL', bad: nextEmail }, 400);
-
   const oldEmail = step.ext_email;
-  await sql`UPDATE doc_steps SET ext_email = ${nextEmail}, viewed_at = NULL WHERE id = ${step.id}`;
+  if (String(oldEmail || '').toLowerCase() === nextEmail.toLowerCase()) {
+    return json({ ok: true, email: oldEmail, unchanged: true, emailSent: false, expiresAt: null });
+  }
+
+  /**
+   * The old address is told only if a link ever went there: an address fixed
+   * before its step came up was never mailed, and telling a mistyped stranger
+   * about the letter would leak it to exactly the wrong person.
+   */
+  const isPending = pendingStep(steps)?.id === step.id;
+  const notifyOld = Boolean(oldEmail) && (Boolean(step.token_hash) || Boolean(step.token_expires_at));
+  const limited = await takeUserMailBudget(sql, me, (notifyOld ? 1 : 0) + (isPending ? 1 : 0));
+  if (limited) return json(limited, 429);
+
+  // Any link already sent to the old address dies with the change.
+  await sql`
+    UPDATE doc_steps SET ext_email = ${nextEmail}, viewed_at = NULL,
+           token_hash = NULL, token_expires_at = NULL
+     WHERE id = ${step.id}`;
   step.ext_email = nextEmail;
 
+  const changedBy = me.full_name || me.display_name || me.username;
+  const notice = notifyOld
+    ? await sendMail({
+      to: oldEmail,
+      subject: `แจ้งเปลี่ยนอีเมลผู้ลงนาม: ${doc.title}`,
+      text: [
+        `เรียน ${step.ext_name || 'ผู้ลงนาม'}`,
+        '',
+        `${changedBy} ได้เปลี่ยนอีเมลสำหรับลงนามเอกสาร "${doc.title}" จากอีเมลนี้ไปเป็นอีเมลอื่น`,
+        'ลิงก์ลงนามที่เคยส่งมาที่อีเมลนี้ใช้ไม่ได้แล้ว หากท่านไม่ทราบเรื่องนี้ กรุณาติดต่อผู้ส่งเอกสารโดยตรง',
+        '',
+        '------------------------------------------------------------',
+        `Dear ${step.ext_name || 'Signer'},`,
+        '',
+        `${changedBy} changed the signing address for "${doc.title}" from this address to a different one.`,
+        'Any signing link sent here no longer works. If you did not expect this, please contact the sender directly.',
+      ].join('\n'),
+      html: externalEmailChangedHtml({ extName: step.ext_name, changedBy, title: doc.title, docNumber: doc.doc_number }),
+    })
+    : null;
+  if (notice && !notice.ok && MAIL_NEVER_LEFT.has(notice.error)) await refundUserMail(sql, me);
+  const noticeText = !notice
+    ? 'ยังไม่เคยส่งลิงก์ถึงอีเมลเดิม จึงไม่ได้แจ้ง'
+    : notice.ok ? 'แจ้งอีเมลเดิมแล้ว' : `แจ้งอีเมลเดิมไม่สำเร็จ (${notice.error})`;
+  await note(sql, doc.id, 'ext_email_changed', me.username,
+    `แก้อีเมล ${step.ext_name || ''}: ${oldEmail} → ${nextEmail} · ${noticeText}`, { request });
+
   let sent = { ok: false, expiresAt: null };
-  if (pendingStep(steps)?.id === step.id) {
+  if (isPending) {
     const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
     sent = await issueExternalInvite(sql, doc, step, uploader || me);
+    if (!sent.ok && MAIL_NEVER_LEFT.has(sent.error)) await refundUserMail(sql, me);
   }
-  await note(sql, doc.id, 'resent', me.username, `แก้อีเมล ${step.ext_name}: ${oldEmail} → ${nextEmail}`, { request });
-  return json({ ok: true, email: nextEmail, emailSent: sent.ok, expiresAt: sent.expiresAt });
+  return json({ ok: true, email: nextEmail, emailSent: sent.ok, oldNotified: Boolean(notice?.ok), expiresAt: sent.expiresAt });
 }
 
 export { rebuildSigned };
