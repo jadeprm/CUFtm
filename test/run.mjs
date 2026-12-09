@@ -1073,23 +1073,23 @@ const browserKeys = (() => {
 const fakeSub = (endpoint) => ({ endpoint, keys: browserKeys });
 
 r = await call(pushApi, '/api/push?do=subscribe', {
-  method: 'POST', as: 'admin', body: { subscription: fakeSub('https://push.test/one') },
+  method: 'POST', as: 'admin', body: { subscription: fakeSub('https://fcm.googleapis.com/push.test/one') },
 });
 ok('a browser can register for notifications', r.status === 200);
 r = await call(pushApi, '/api/push?do=subscribe', {
-  method: 'POST', as: 'admin', body: { subscription: fakeSub('https://push.test/two') },
+  method: 'POST', as: 'admin', body: { subscription: fakeSub('https://fcm.googleapis.com/push.test/two') },
 });
 ok('a second device is a second registration, not a replacement',
   (await sql`SELECT count(*)::int n FROM push_subscriptions WHERE username = 'Jade_Pres'`)[0].n === 2);
 
 // The same phone, now signed in as someone else.
 r = await call(pushApi, '/api/push?do=subscribe', {
-  method: 'POST', as: 'content', body: { subscription: fakeSub('https://push.test/two') },
+  method: 'POST', as: 'content', body: { subscription: fakeSub('https://fcm.googleapis.com/push.test/two') },
 });
-const owner = (await sql`SELECT username FROM push_subscriptions WHERE endpoint = 'https://push.test/two'`)[0];
+const owner = (await sql`SELECT username FROM push_subscriptions WHERE endpoint = 'https://fcm.googleapis.com/push.test/two'`)[0];
 ok('a shared phone follows whoever signed in last, and is not duplicated',
   owner.username === 'Kungking_HeadCon' &&
-  (await sql`SELECT count(*)::int n FROM push_subscriptions WHERE endpoint = 'https://push.test/two'`)[0].n === 1);
+  (await sql`SELECT count(*)::int n FROM push_subscriptions WHERE endpoint = 'https://fcm.googleapis.com/push.test/two'`)[0].n === 1);
 
 r = await call(pushApi, '/api/push?do=subscribe', { method: 'POST', as: 'admin', body: { subscription: { endpoint: '' } } });
 ok('a malformed subscription is refused', r.status === 400 && r.data.error === 'BAD_SUBSCRIPTION');
@@ -1110,10 +1110,10 @@ await call(pushApi, '/api/push?do=prefs', { method: 'PATCH', as: 'admin', body: 
 
 // A subscription the push service says is gone for good.
 await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
-          VALUES ('https://gone.test/x', 'Jade_Pres', ${browserKeys.p256dh}, ${browserKeys.auth})`;
+          VALUES ('https://updates.push.services.mozilla.com/gone.test/x', 'Jade_Pres', ${browserKeys.p256dh}, ${browserKeys.auth})`;
 await call(pushApi, '/api/push?do=test', { method: 'POST', as: 'admin' });
 ok('a dead subscription is cleaned up rather than retried forever',
-  (await sql`SELECT count(*)::int n FROM push_subscriptions WHERE endpoint = 'https://gone.test/x'`)[0].n === 0);
+  (await sql`SELECT count(*)::int n FROM push_subscriptions WHERE endpoint = 'https://updates.push.services.mozilla.com/gone.test/x'`)[0].n === 0);
 
 r = await call(pushApi, '/api/push?do=unsubscribe', { method: 'POST', as: 'admin', body: {} });
 ok('someone can unregister every device at once',
@@ -1297,7 +1297,7 @@ ok('an editor cannot read the sent list', r.status === 403);
 // ===========================================================================
 head('18. Due-date reminders reach the phone');
 await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
-          VALUES ('https://push.test/due', 'Kungking_HeadCon', ${browserKeys.p256dh}, ${browserKeys.auth})
+          VALUES ('https://fcm.googleapis.com/push.test/due', 'Kungking_HeadCon', ${browserKeys.p256dh}, ${browserKeys.auth})
           ON CONFLICT (endpoint) DO UPDATE SET username = EXCLUDED.username`;
 await sql`DELETE FROM reminders_sent`;
 const dueTask = (await call(tasksApi, '/api/tasks', {
@@ -1338,13 +1338,13 @@ ok('...and a test says NO_DEVICE rather than a vague failure',
 
 // A subscription the push service refuses for a reason that is not "gone".
 await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
-          VALUES ('https://refuse.test/x', 'Jade_Pres', ${browserKeys.p256dh}, ${browserKeys.auth})`;
+          VALUES ('https://web.push.apple.com/refuse.test/x', 'Jade_Pres', ${browserKeys.p256dh}, ${browserKeys.auth})`;
 r = await call(pushApi, '/api/push?do=test', { method: 'POST', as: 'admin' });
 ok('a refused push is reported as refused, not as "no device"',
   r.status === 409 && r.data.error === 'PUSH_REFUSED', JSON.stringify(r.data).slice(0, 80));
 ok('...and carries what the service actually said',
   (r.data.errors[0]?.message || '').includes('BadJwtToken'), r.data.errors[0]?.message);
-ok('...naming the service that refused it', r.data.errors[0]?.host === 'refuse.test');
+ok('...naming the service that refused it', r.data.errors[0]?.host === 'web.push.apple.com');
 ok('...and the status code', r.data.errors[0]?.status === 403);
 
 r = await call(pushApi, '/api/push?do=diagnose', { as: 'admin' });
@@ -6185,8 +6185,8 @@ ok('so is a category that does not exist', r.status === 400);
 
 // Phones for the two people this section watches, so a push has somewhere to go.
 await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
-          VALUES ('https://push.test/kk-prefs', 'Kungking_HeadCon', ${browserKeys.p256dh}, ${browserKeys.auth}),
-                 ('https://push.test/yam-prefs', 'Yam_HeadSpon', ${browserKeys.p256dh}, ${browserKeys.auth})
+          VALUES ('https://fcm.googleapis.com/push.test/kk-prefs', 'Kungking_HeadCon', ${browserKeys.p256dh}, ${browserKeys.auth}),
+                 ('https://fcm.googleapis.com/push.test/yam-prefs', 'Yam_HeadSpon', ${browserKeys.p256dh}, ${browserKeys.auth})
           ON CONFLICT (endpoint) DO UPDATE SET username = EXCLUDED.username`;
 const pushedTo = () => pushCalls.map((c) => ({ username: c.url.includes('kk-prefs') ? 'Kungking_HeadCon'
   : c.url.includes('yam-prefs') ? 'Yam_HeadSpon' : c.url }));
@@ -11456,6 +11456,149 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: savedPairs } });
   await sql`DELETE FROM meetings WHERE id IN (${ordId}, ${pastId})`;
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
+}
+
+// ===========================================================================
+head('SEC-4. Push endpoints, pop-up pictures and signer addresses stay where they belong');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { isPushEndpoint } = await import('../lib/push.js');
+  const { createECDH, randomBytes } = await import('node:crypto');
+  const ecdh = createECDH('prime256v1');
+  ecdh.generateKeys();
+  const keys = { p256dh: ecdh.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') };
+
+  // A plain member, signed in fresh, who manages nothing.
+  const pw = await hashPassword('sec4Viewer1');
+  await sql`INSERT INTO users (username, display_name, access, department, active, password_hash, password_salt)
+            VALUES ('Sec4_Viewer', 'Sec4 Viewer', 'editor', 'content', true, ${pw.hash}, ${pw.salt})
+            ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash,
+              password_salt = EXCLUDED.password_salt, active = true, suspended = false, access = 'editor'`;
+  r = await call(authApi, '/api/auth?do=login', { method: 'POST',
+    body: { username: 'Sec4_Viewer', password: 'sec4Viewer1' }, remember: 'sec4' });
+  ok('SEC-4: the test member can sign in', r.status === 200, JSON.stringify(r.data).slice(0, 80));
+
+  // ---- (a) only real push services ---------------------------------------
+  for (const bad of [
+    'http://127.0.0.1:4740/api/cron', 'https://127.0.0.1/x', 'http://fcm.googleapis.com/fcm/send/x',
+    'https://evil.example/x', 'https://fcm.googleapis.com.evil.example/x', 'https://evilpush.apple.com/x',
+    'https://fcm.googleapis.com:8443/x', 'https://user@fcm.googleapis.com/x', 'https://169.254.169.254/latest',
+    'file:///etc/passwd', 'not a url',
+  ]) {
+    r = await call(pushApi, '/api/push?do=subscribe', { method: 'POST', as: 'sec4',
+      body: { subscription: { endpoint: bad, keys } } });
+    ok(`SEC-4: an endpoint that is not a push service is refused (${bad})`,
+      r.status === 400 && r.data.error === 'PUSH_SERVICE_NOT_ALLOWED', JSON.stringify(r.data));
+  }
+  ok('SEC-4: ...and none of them was stored',
+    (await sql`SELECT count(*)::int AS n FROM push_subscriptions WHERE username = 'Sec4_Viewer'`)[0].n === 0);
+  for (const good of [
+    'https://fcm.googleapis.com/fcm/send/abc', 'https://web.push.apple.com/QAbc',
+    'https://updates.push.services.mozilla.com/wpush/v2/abc', 'https://wns2-sg2p.notify.windows.com/w/?token=abc',
+  ]) ok(`SEC-4: a real push service is recognised (${new URL(good).host})`, isPushEndpoint(good));
+
+  const sec4Calls = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const href = String(url?.url || url);
+    if (href.includes('sec4')) {
+      sec4Calls.push({ href, redirect: init?.redirect });
+      if (href.includes('sec4-leak')) return new Response('SECRET-INTERNAL-PAGE', { status: 500 });
+      if (href.includes('sec4-bounce')) return new Response('', { status: 302, headers: { location: 'http://127.0.0.1/' } });
+      return new Response('', { status: 201 });
+    }
+    return before(url, init);
+  };
+  try {
+    r = await call(pushApi, '/api/push?do=subscribe', { method: 'POST', as: 'sec4',
+      body: { subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/sec4-ok', keys } } });
+    ok('SEC-4: a Google push endpoint is accepted', r.status === 200, JSON.stringify(r.data));
+
+    // A row that predates the check, pointing inside the network.
+    await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
+              VALUES ('http://127.0.0.1:9/sec4-internal', 'Sec4_Viewer', ${keys.p256dh}, ${keys.auth})`;
+    sec4Calls.length = 0;
+    r = await call(pushApi, '/api/push?do=test', { method: 'POST', as: 'sec4' });
+    ok('SEC-4: a test push still reaches the real device', r.status === 200 && r.data.sent === 1, JSON.stringify(r.data));
+    ok('SEC-4: ...but an old row pointing elsewhere is never called',
+      sec4Calls.length === 1 && sec4Calls[0].href.startsWith('https://fcm.googleapis.com/'), JSON.stringify(sec4Calls));
+    ok('SEC-4: ...and redirects are not followed', sec4Calls[0]?.redirect === 'manual');
+    ok('SEC-4: ...and the row that can never be delivered is dropped at once',
+      (await sql`SELECT count(*)::int AS n FROM push_subscriptions WHERE endpoint LIKE 'http://127.0.0.1:9/%'`)[0].n === 0);
+
+    // What a push service says back is not handed to the browser.
+    await sql`DELETE FROM push_subscriptions WHERE username = 'Sec4_Viewer'`;
+    await sql`INSERT INTO push_subscriptions (endpoint, username, p256dh, auth)
+              VALUES ('https://fcm.googleapis.com/fcm/send/sec4-leak', 'Sec4_Viewer', ${keys.p256dh}, ${keys.auth}),
+                     ('https://web.push.apple.com/sec4-bounce', 'Sec4_Viewer', ${keys.p256dh}, ${keys.auth})`;
+    sec4Calls.length = 0;
+    r = await call(pushApi, '/api/push?do=test', { method: 'POST', as: 'sec4' });
+    const said = JSON.stringify(r.data);
+    ok('SEC-4: a refusal reports its status codes', r.status === 409 &&
+      r.data.errors.map((e) => e.status).sort().join() === '302,500', said);
+    ok('SEC-4: ...but not the body the far end sent', !said.includes('SECRET-INTERNAL-PAGE'), said);
+    ok('SEC-4: ...and a redirect is a refusal, not a second request', sec4Calls.length === 2, JSON.stringify(sec4Calls));
+    r = await call(pushApi, '/api/push?do=diagnose', { as: 'sec4' });
+    ok('SEC-4: ...nor is the body kept where the diagnostics page shows it',
+      !JSON.stringify(r.data).includes('SECRET-INTERNAL-PAGE'), JSON.stringify(r.data).slice(0, 200));
+  } finally {
+    globalThis.fetch = before;
+    await sql`DELETE FROM push_subscriptions WHERE username = 'Sec4_Viewer'`;
+  }
+
+  // ---- (b) a pop-up's picture is for its audience, while it is up ---------
+  await sql`INSERT INTO popups (id, title, body, image, image_mime, audience, active, created_by)
+            VALUES ('pop_sec4_admin', 'SEC4 admins only', 'x', ${pngBytes}, 'image/png',
+                    ${JSON.stringify({ kind: 'people', people: ['Jade_Pres'] })}, true, 'Jade_Pres'),
+                   ('pop_sec4_all', 'SEC4 everyone', 'x', ${pngBytes}, 'image/png',
+                    ${JSON.stringify({ kind: 'everyone' })}, true, 'Jade_Pres')`;
+  await sql`INSERT INTO popups (id, title, body, image, image_mime, audience, active, created_by, ends_at)
+            VALUES ('pop_sec4_old', 'SEC4 ended', 'x', ${pngBytes}, 'image/png',
+                    ${JSON.stringify({ kind: 'everyone' })}, true, 'Jade_Pres', now() - interval '1 day')`;
+  try {
+    r = await call(pushApi, '/api/push?do=popup-image&id=pop_sec4_admin', { as: 'sec4' });
+    ok('SEC-4: a member cannot fetch the picture of a pop-up that is not for them',
+      r.status === 404 && r.data.error === 'NO_IMAGE', String(r.status));
+    r = await call(pushApi, '/api/push?do=popup-image&id=pop_sec4_old', { as: 'sec4' });
+    ok('SEC-4: ...nor of one that has ended', r.status === 404, String(r.status));
+    r = await call(pushApi, '/api/push?do=popup-image&id=pop_sec4_all', { as: 'sec4' });
+    ok('SEC-4: ...but does get the picture of a live one meant for everyone', r.status === 200, String(r.status));
+    r = await call(pushApi, '/api/push?do=popup-image&id=pop_sec4_old', { as: 'admin' });
+    ok('SEC-4: the admin editor still loads every picture', r.status === 200, String(r.status));
+    r = await call(pushApi, '/api/push?do=popup-image&id=pop_sec4_admin', { as: 'admin' });
+    ok('SEC-4: ...including one meant for somebody else', r.status === 200, String(r.status));
+  } finally {
+    await sql`DELETE FROM popups WHERE id IN ('pop_sec4_admin', 'pop_sec4_all', 'pop_sec4_old')`;
+  }
+
+  // ---- (c) the signer's address is for the people who run the letter ------
+  await sql`INSERT INTO documents (id, title, created_by, stage)
+            VALUES ('doc_sec4', 'SEC4 letter', 'Jade_Pres', 'approving')`;
+  await sql`INSERT INTO doc_steps (id, doc_id, position, role, username, state, signs)
+            VALUES ('st_sec4_a', 'doc_sec4', 1, 'director', 'Sec4_Viewer', 'waiting', false)`;
+  await sql`INSERT INTO doc_events (id, doc_id, kind, username, detail, actor, ip, user_agent)
+            VALUES ('ev_sec4', 'doc_sec4', 'viewed', NULL, 'outside signer opened it',
+                    'Outside <out@example.com>', '203.0.113.77', 'SEC4-Agent/1.0')`;
+  try {
+    r = await call(docsApi, '/api/documents?id=doc_sec4', { as: 'sec4' });
+    const ev = (r.data.events || []).find((e) => e.id === 'ev_sec4');
+    ok('SEC-4: somebody on the letter still sees its history', r.status === 200 && Boolean(ev), JSON.stringify(r.data).slice(0, 120));
+    ok('SEC-4: ...without the outside signer’s address or browser',
+      ev && ev.ip === null && !JSON.stringify(r.data).includes('203.0.113.77') &&
+      !JSON.stringify(r.data).includes('SEC4-Agent'), JSON.stringify(ev));
+    r = await call(docsApi, '/api/documents?id=doc_sec4', { as: 'admin' });
+    ok('SEC-4: whoever manages the letter still sees the address',
+      r.data.events?.find((e) => e.id === 'ev_sec4')?.ip === '203.0.113.77', JSON.stringify(r.data.events));
+    const audit = await docsApi(makeRequest('/api/documents?id=doc_sec4&file=audit', { as: 'sec4' }));
+    ok('SEC-4: the history PDF still opens for somebody on the letter (built without addresses)',
+      audit.status === 200 && Buffer.from(await audit.arrayBuffer()).subarray(0, 4).toString() === '%PDF', String(audit.status));
+  } finally {
+    await sql`DELETE FROM doc_events WHERE doc_id = 'doc_sec4'`;
+    await sql`DELETE FROM doc_steps WHERE doc_id = 'doc_sec4'`;
+    await sql`DELETE FROM documents WHERE id = 'doc_sec4'`;
+    await sql`DELETE FROM sessions WHERE username = 'Sec4_Viewer'`;
+    await sql`DELETE FROM users WHERE username = 'Sec4_Viewer'`;
+  }
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
