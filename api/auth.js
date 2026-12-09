@@ -292,7 +292,7 @@ async function handler(request) {
 
   if (action === 'check') {
     const [u] = await sql`
-      SELECT username, display_name, sheet_name, avatar, password_hash, reset_allowed,
+      SELECT username, display_name, sheet_name, password_hash, reset_allowed,
              (SELECT 1 FROM registrations r WHERE r.claim_of = users.username AND r.status = 'pending' LIMIT 1) AS claim_pending
       FROM users WHERE lower(username) = ${username.toLowerCase()}
         AND active = true AND suspended = false`;
@@ -307,12 +307,15 @@ async function handler(request) {
       return json({ known: false, pending: Boolean(wait) });
     }
 
-    const safeAvatar = u.avatar && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(u.avatar)
-      ? u.avatar : null;
+    /**
+     * Nobody is signed in yet, so this says only what the next screen needs:
+     * the name to greet them by, and whether it asks for a password or for a
+     * new one. No photo (anybody could collect everyone's by typing names),
+     * and "never set one" is not told apart from "a reset is unlocked".
+     */
     return json({
       known: true,
       displayName: u.display_name || u.sheet_name,
-      avatar: safeAvatar,
       needsSetup: !u.password_hash || u.reset_allowed,
       // Already asked to start using this account, and waiting for approval.
       claimPending: Boolean(u.claim_pending),

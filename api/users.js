@@ -22,7 +22,7 @@ import {
 import { accessSet } from '../lib/scope.js';
 import { withNode } from '../lib/http.js';
 import {
-  APPROVER_ACCESS, approveRegistration, rejectRegistration, sendInvite, cleanEmail, EMAIL_SHAPE,
+  APPROVER_ACCESS, approveRegistration, rejectRegistration, sendInvite, cannotDecide, cleanEmail, EMAIL_SHAPE,
 } from '../lib/signup.js';
 import { prefsOf, setPref } from '../lib/notifyprefs.js';
 import {
@@ -720,6 +720,17 @@ async function handler(request) {
     const blocked = cannotActOn(me, target);
     if (blocked) return json({ error: blocked }, blocked === 'NO_SUCH_USER' ? 404 : 403);
 
+    /**
+     * An address the owner has proved is theirs to change, not an admin's.
+     * Replacing it here would leave the account with no proved address, and
+     * the next reset link would go wherever the admin had pointed it. Checked
+     * before anything is written, so a refused request changes nothing.
+     */
+    const provedEmail = target.email_verified_at ? cleanEmail(target.email) : '';
+    if (provedEmail && body.email !== undefined && cleanEmail(body.email) !== provedEmail) {
+      return json({ error: 'EMAIL_MUST_MATCH_VERIFIED' }, 400);
+    }
+
     const sets = [];
     let invite = null;
 
@@ -786,7 +797,8 @@ async function handler(request) {
       }
       if (Object.keys(fields).length) sets.push('profile details');
 
-      if (body.email !== undefined) {
+      // The proved address, sent back unchanged, stays proved.
+      if (body.email !== undefined && !(provedEmail && cleanEmail(body.email) === provedEmail)) {
         const email = String(body.email ?? '').trim().toLowerCase().slice(0, 200);
         if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return json({ error: 'BAD_EMAIL' }, 400);
         if (email) {
@@ -1133,11 +1145,15 @@ async function handler(request) {
 
     if (request.method === 'GET') {
       const rows = await sql`
-        SELECT id, username, nickname, full_name, position, department, unit, email, approvers, created_at, claim_of
-        FROM registrations WHERE status = 'pending' ORDER BY created_at`;
+        SELECT r.id, r.username, r.nickname, r.full_name, r.position, r.department, r.unit, r.email,
+               r.approvers, r.created_at, r.claim_of, u.access AS claim_access
+        FROM registrations r LEFT JOIN users u ON u.username = r.claim_of
+        WHERE r.status = 'pending' ORDER BY r.created_at`;
       return json({
         requests: rows
           .filter((r) => rank || r.approvers.includes(me.username))
+          // Only what this person may actually decide: the same rule as POST.
+          .filter((r) => !cannotDecide(me, r, r.claim_access ? { access: r.claim_access } : null))
           .map((r) => ({
             id: r.id, username: r.username, nickname: r.nickname, fullName: r.full_name,
             position: r.position, department: r.department, unit: r.unit, email: r.email,
@@ -1149,13 +1165,27 @@ async function handler(request) {
     if (request.method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const id = String(body.id ?? '');
-      const [reg] = await sql`SELECT approvers FROM registrations WHERE id = ${id} AND status = 'pending'`;
+      const [reg] = await sql`
+        SELECT approvers, email, claim_of FROM registrations WHERE id = ${id} AND status = 'pending'`;
       if (!reg) return json({ error: 'NO_SUCH_REGISTRATION' }, 404);
       if (!rank && !reg.approvers.includes(me.username)) return json({ error: 'NOT_AN_APPROVER' }, 403);
+      /**
+       * A claim sets the password of an account that already exists, so who
+       * decides it depends on that account too: nobody approves their own,
+       * and an admin or co-admin account is an admin's call alone.
+       */
+      const [claimed] = reg.claim_of
+        ? await sql`SELECT username, access FROM users WHERE username = ${reg.claim_of}`
+        : [null];
+      const refused = cannotDecide(me, reg, claimed || null);
+      if (refused) return json({ error: refused }, 403);
       const out = body.approve
         ? await approveRegistration(sql, id, { by: me.username, access: 'inner' })
         : await rejectRegistration(sql, id, { by: me.username, reason: body.reason });
-      if (out.error) return json({ error: out.error }, out.error === 'USERNAME_TAKEN' ? 409 : 404);
+      if (out.error) {
+        const code = { USERNAME_TAKEN: 409, EMAIL_MUST_MATCH_VERIFIED: 409, HAS_PASSWORD: 409 }[out.error] || 404;
+        return json({ error: out.error }, code);
+      }
       return json({ ok: true, username: out.username || null });
     }
   }

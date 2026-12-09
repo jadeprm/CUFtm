@@ -11458,5 +11458,181 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
 }
 
+head('SEC-6. Claims and invitations cannot be used to take over an account');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { approversFor } = await import('../lib/signup.js');
+  const keptResend = process.env.RESEND_API_KEY;
+  const keptEnforce = process.env.EMAIL_REQUIRED;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.EMAIL_REQUIRED = 'off';
+  await sql`DELETE FROM login_attempts`;
+  const S6 = ['S6Head_Con', 'S6Sec_Con', 'S6Admin_Con', 'S6Co_Con', 'S6Member_Con', 'S6Owner_Con', 'S6Fresh_Con'];
+  await sql`DELETE FROM registrations WHERE claim_of = ANY(${S6}) OR username = ANY(${S6})`;
+  await sql`DELETE FROM sessions WHERE username = ANY(${S6})`;
+  await sql`DELETE FROM users WHERE username = ANY(${S6})`;
+  const { hash, salt } = await hashPassword('s6Password1');
+  const addUser = async (username, access, { pw = false, isHead = false, position = 'สมาชิกฝ่ายเนื้อหา', email = null, verified = false } = {}) => {
+    await sql`
+      INSERT INTO users (username, nickname, sheet_name, display_name, position, access, department, active,
+                         is_head, password_hash, password_salt, email, email_verified_at)
+      VALUES (${username}, ${username}, ${username}, ${username}, ${position}, ${access}, 'content', true,
+              ${isHead}, ${pw ? hash : null}, ${pw ? salt : null}, ${email}, ${verified ? new Date().toISOString() : null})`;
+  };
+  const signIn = async (username, key) => {
+    const res = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username, password: 's6Password1' }, remember: key });
+    return res.status === 200;
+  };
+  // The ฝ่าย's head (an editor), and its secretary whose address was never proved.
+  await addUser('S6Head_Con', 'editor', { pw: true, isHead: true, position: 'ประธานฝ่ายเนื้อหา', email: 's6head@example.test', verified: true });
+  await addUser('S6Sec_Con', 'editor', { pw: true, position: 'เลขานุการฝ่ายเนื้อหา', email: 's6sec@example.test' });
+  // Accounts with no password yet, homed in the same ฝ่าย.
+  await addUser('S6Admin_Con', 'admin');
+  await addUser('S6Co_Con', 'coadmin');
+  await addUser('S6Member_Con', 'inner');
+  ok('the head and the secretary sign in', (await signIn('S6Head_Con', 's6head')) && (await signIn('S6Sec_Con', 's6sec')));
+  const approverNames = (await approversFor(sql, 'content')).map((a) => a.username);
+  ok('...and both answer for the ฝ่าย', approverNames.includes('S6Head_Con') && approverNames.includes('S6Sec_Con'), approverNames.join(','));
+
+  const claim = async (username, email) => {
+    mailSent.length = 0;
+    const a = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username, password: 'takeOver99', email } });
+    if (a.status !== 201) return { error: a.data.error };
+    const v = await call(authApi, '/api/auth?do=register-verify', { method: 'POST', body: { id: a.data.id, code: emCode() } });
+    return { id: a.data.id, status: v.status };
+  };
+
+  // (a) The head claims the admin account with an inbox of their own.
+  const adm = await claim('S6Admin_Con', 'evil-head@example.test');
+  ok('a claim on an admin account can be started (an admin must still decide it)', adm.status === 200, JSON.stringify(adm));
+  const [admReg] = await sql`SELECT approvers FROM registrations WHERE id = ${adm.id}`;
+  ok('...and nobody from the ฝ่าย is asked about it', admReg.approvers.length === 0, admReg.approvers.join(','));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('...it is not in the head\'s queue', r.status === 200 && !r.data.requests.some((q) => q.id === adm.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: adm.id, approve: true } });
+  ok('the head CANNOT approve a claim on an admin account', r.status === 403, JSON.stringify(r.data));
+  // Rows written before this change named the ฝ่าย's approvers anyway.
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con', 'S6Sec_Con'] WHERE id = ${adm.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: adm.id, approve: true } });
+  ok('...even when an older row lists them as an approver', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('...and such a row is kept out of their queue', !r.data.requests.some((q) => q.id === adm.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: adm.id, approve: true } });
+  ok('a CO-ADMIN cannot approve a claim on an admin account either', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'coadmin' });
+  ok('...nor sees it in their queue', r.status === 200 && !r.data.requests.some((q) => q.id === adm.id));
+  ok('the admin account still has no password',
+    !(await sql`SELECT password_hash FROM users WHERE username = 'S6Admin_Con'`)[0].password_hash);
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'admin' });
+  ok('an admin sees the claim', r.data.requests.some((q) => q.id === adm.id && q.claim === true));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: adm.id, approve: false, reason: 'ไม่ใช่เจ้าของบัญชี' } });
+  ok('...and an admin decides it', r.status === 200, JSON.stringify(r.data));
+
+  const co = await claim('S6Co_Con', 'evil-co@example.test');
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con'] WHERE id = ${co.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: co.id, approve: true } });
+  ok('the head cannot approve a claim on a co-admin account', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: co.id, approve: true } });
+  ok('...nor can another co-admin', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: co.id, approve: false } });
+
+  // A claim on a fellow editor (the head) is for an admin or co-admin, not the secretary.
+  await sql`UPDATE users SET reset_allowed = true WHERE username = 'S6Head_Con'`;
+  await sql`UPDATE users SET email_verified_at = NULL WHERE username = 'S6Head_Con'`;
+  const peer = await claim('S6Head_Con', 's6sec-alt@example.test');
+  const [peerReg] = await sql`SELECT approvers FROM registrations WHERE id = ${peer.id}`;
+  ok('a claim on an editor\'s account asks nobody from the ฝ่าย', peer.status === 200 && peerReg.approvers.length === 0,
+    JSON.stringify(peer) + peerReg.approvers.join(','));
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Sec_Con'] WHERE id = ${peer.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6sec', body: { id: peer.id, approve: true } });
+  ok('...and the secretary CANNOT approve a claim on their head\'s account', r.status === 403 && r.data.error === 'CLAIM_NEEDS_MANAGER', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'coadmin' });
+  ok('...while a co-admin sees it', r.data.requests.some((q) => q.id === peer.id));
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: peer.id, approve: false } });
+  await sql`UPDATE users SET reset_allowed = false, email_verified_at = now() WHERE username = 'S6Head_Con'`;
+  ok('the head signs back in', await signIn('S6Head_Con', 's6head'));
+
+  // Approving your own claim: the secretary proves their own (unproved) address.
+  const own = await claim('S6Member_Con', 's6sec@example.test');
+  ok('a claim with the secretary\'s own address reaches approval', own.status === 200, JSON.stringify(own));
+  const [ownReg] = await sql`SELECT approvers FROM registrations WHERE id = ${own.id}`;
+  ok('...without the secretary among its approvers', ownReg.approvers.includes('S6Head_Con') && !ownReg.approvers.includes('S6Sec_Con'),
+    ownReg.approvers.join(','));
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con', 'S6Sec_Con'] WHERE id = ${own.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6sec', body: { id: own.id, approve: true } });
+  ok('nobody approves a claim made with their own address', r.status === 403 && r.data.error === 'OWN_REQUEST', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6sec' });
+  ok('...and it is not in their queue', !r.data.requests.some((q) => q.id === own.id));
+  ok('...the member account still has no password',
+    !(await sql`SELECT password_hash FROM users WHERE username = 'S6Member_Con'`)[0].password_hash);
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: own.id, approve: false } });
+
+  // The legitimate road still works: a member's claim, approved by their head.
+  const legit = await claim('S6Member_Con', 's6member@example.test');
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('a member\'s claim is in their head\'s queue', r.data.requests.some((q) => q.id === legit.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: legit.id, approve: true } });
+  ok('...and the head approves it', r.status === 200 && r.data.username === 'S6Member_Con', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'S6Member_Con', password: 'takeOver99' } });
+  ok('...after which the member signs in', r.status === 200, r.data.error);
+
+  // (b) An invitation cannot be pointed away from an address the owner proved.
+  await addUser('S6Owner_Con', 'inner', { pw: true, email: 'owner@example.test', verified: true });
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', allowReset: true } });
+  ok('an unlocked reset mails the owner\'s proved address',
+    r.status === 200 && r.data.invite?.ok === true && mailSent.at(-1)?.to[0] === 'owner@example.test', JSON.stringify(r.data.invite));
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', sendInvite: true, email: 'attacker@example.test' } });
+  ok('the link CANNOT be resent to another address', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  ok('...nothing was mailed', mailSent.length === 0);
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: 'attacker@example.test' } });
+  ok('an admin CANNOT replace a proved address', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: '' } });
+  ok('...nor clear it', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', allowReset: true, email: 'attacker@example.test' } });
+  ok('...not even alongside a reset', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: 'Owner@Example.test', displayName: 'S6 Owner' } });
+  ok('sending the same address back is fine', r.status === 200, JSON.stringify(r.data));
+  const [owner] = await sql`SELECT email, email_verified_at FROM users WHERE username = 'S6Owner_Con'`;
+  ok('...and it stays the proved address', owner.email === 'owner@example.test' && Boolean(owner.email_verified_at), JSON.stringify(owner));
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', sendInvite: true, email: 'owner@example.test' } });
+  ok('the link can be resent to the proved address', r.status === 200 && mailSent.at(-1)?.to[0] === 'owner@example.test', JSON.stringify(r.data));
+  // ...and a claim cannot do what the invitation may not.
+  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'S6Owner_Con', password: 'takeOver99', email: 'attacker@example.test' } });
+  ok('a claim on an account with a proved address must use that address',
+    r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  // A claim that began before the owner proved an address is refused at approval.
+  await sql`UPDATE users SET email_verified_at = NULL WHERE username = 'S6Owner_Con'`;
+  const late = await claim('S6Owner_Con', 'attacker@example.test');
+  await sql`UPDATE users SET email = 'owner@example.test', email_verified_at = now() WHERE username = 'S6Owner_Con'`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: late.id, approve: true } });
+  ok('...and one begun before the address was proved is refused when approved',
+    late.status === 200 && r.status === 409 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(late) + JSON.stringify(r.data));
+
+  // Somebody with no proved address: the admin still chooses where it goes.
+  await addUser('S6Fresh_Con', 'inner', { email: 'typo@example.test' });
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Fresh_Con', sendInvite: true, email: 'fixed@example.test' } });
+  ok('with no proved address an admin may correct where the invitation goes',
+    r.status === 200 && mailSent.at(-1)?.to[0] === 'fixed@example.test', JSON.stringify(r.data));
+
+  // (c) The sign-in page's lookup says only what the next screen needs.
+  await sql`UPDATE users SET avatar = 'data:image/png;base64,AAAA' WHERE username = 'S6Member_Con'`;
+  r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'S6Member_Con' } });
+  ok('the signed-out lookup gives no photo', r.data.known === true && !('avatar' in r.data), JSON.stringify(r.data).slice(0, 160));
+  ok('...but still the name and whether a password is wanted', r.data.displayName === 'S6Member_Con' && r.data.needsSetup === false);
+  r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'S6Owner_Con' } });
+  ok('an unlocked reset reads the same as never having set one',
+    r.data.needsSetup === true && Object.keys(r.data).sort().join(',') === 'claimPending,displayName,known,needsSetup', JSON.stringify(r.data));
+
+  await sql`DELETE FROM registrations WHERE claim_of = ANY(${S6})`;
+  await sql`DELETE FROM sessions WHERE username = ANY(${S6})`;
+  await sql`DELETE FROM users WHERE username = ANY(${S6})`;
+  if (keptResend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = keptResend;
+  if (keptEnforce === undefined) delete process.env.EMAIL_REQUIRED; else process.env.EMAIL_REQUIRED = keptEnforce;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
