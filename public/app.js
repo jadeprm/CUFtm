@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-09a';
+  var APP_VERSION = '2026-12-09b';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -9599,10 +9599,10 @@
       h('span', { class: 'grow' }),
       h('button', { class: 'btn', onclick: function () { openCalendarCsv({ dept: key, manage: cal.manage }); } },
         [icon('doc'), h('span', { text: t('csvButton') })]),
-      h('button', { class: 'btn primary', onclick: function () { openEvent(null, { deptCal: key }); } },
-        [icon('plus'), h('span', { text: t('deptCalAdd') })]),
+      cal.manage ? h('button', { class: 'btn primary', onclick: function () { openEvent(null, { deptCal: key }); } },
+        [icon('plus'), h('span', { text: t('deptCalAdd') })]) : null,
     ]));
-    main.appendChild(h('p', { class: 'hint', text: t('deptCalWhy') }));
+    main.appendChild(h('p', { class: 'hint', text: t(cal.manage ? 'deptCalWhy' : 'deptCalWhyMember') }));
 
     main.appendChild(h('div', { class: 'sched-bar' }, [
       h('div', { class: 'sched-nav' }, [
@@ -10405,7 +10405,7 @@
         var users = (res[0] && res[0].users) || S.users || [];
         var tasks = (res[1] && res[1].tasks) || S.tasks || [];
         var docs = (res[2] && res[2].documents) || S.docs || [];
-        var meetings = (res[3] && res[3].meetings) || S.meetings || [];
+        var meetings = shapeMeetings((res[3] && res[3].meetings) || S.meetings || []);
         var events = (res[4] && res[4].events) || S.events || [];
         var health = res[5] || null;
         var pending = (res[6] && res[6].requests) || [];
@@ -13117,15 +13117,30 @@
    * closing and wrong when it is staying open — the dialog would be left
    * floating over a page that had been torn down and rebuilt beneath it.
    */
+  /**
+   * การประชุมสามัญ: the server sends proposals in with the agenda (only to the
+   * people allowed to see them); the page keeps them apart, so nothing that
+   * counts or numbers the agenda ever counts a proposal.
+   */
+  function shapeMeetings(list) {
+    (list || []).forEach(function (m) {
+      if (m.proposals) return;
+      var all = m.agenda || [];
+      m.proposals = all.filter(function (x) { return x.reviewState && x.reviewState !== 'approved'; });
+      m.agenda = all.filter(function (x) { return !x.reviewState || x.reviewState === 'approved'; });
+    });
+    return list || [];
+  }
+
   function reloadMeetingsQuietly() {
     return api('/api/events?do=meetings').then(function (d) {
-      S.meetings = d.meetings || [];
+      S.meetings = shapeMeetings(d.meetings);
     }).catch(function () {});
   }
 
   function reloadMeetings() {
     return api('/api/events?do=meetings').then(function (d) {
-      S.meetings = d.meetings || [];
+      S.meetings = shapeMeetings(d.meetings);
       renderPage();
     }).catch(function () {});
   }
@@ -13159,6 +13174,7 @@
       guests: meeting ? meeting.guests.map(function (g) { return g.email; }).join(', ') : '',
       template: 'standard',
       notify: meeting ? (meeting.notify || ['1d', '1h']).slice() : ['1d', '1h'],
+      kind: meeting ? (meeting.kind || 'normal') : (preset.kind || 'normal'),
     };
     var mayEdit = isNew || meeting.mayEdit;
 
@@ -13299,6 +13315,16 @@
     var detailPane = h('div', { class: 'pane' }, [
       mtgBehalfSel ? field(t('onBehalfOf'), mtgBehalfSel) : null,
       field(t('mtgTitle'), input('title')),
+      field(t('mtgKind'), h('div', {}, [
+        (function () {
+          var sel = h('select', { disabled: !mayEdit, onchange: function (e) { draft.kind = e.target.value; } }, [
+            h('option', { value: 'normal', text: t('mtgKindNormal'), selected: draft.kind !== 'ordinary' }),
+            h('option', { value: 'ordinary', text: t('mtgKindOrdinary'), selected: draft.kind === 'ordinary' }),
+          ]);
+          return sel;
+        })(),
+        h('small', { class: 'hint', text: t('mtgKindHint') }),
+      ])),
       field(t('mtgDate'), input('meetsOn', 'date')),
       h('div', { class: 'two' }, [field(t('mtgStart'), input('meetsAt', 'time')), field(t('mtgEnd'), input('endsAt', 'time'))]),
       repeatBox,
@@ -13729,7 +13755,24 @@
           .replace('%e', meeting.length.endsAt || '—') }));
       }
 
-      var canPropose = mine && meeting.status === 'planned';
+      /**
+       * การประชุมสามัญ: when proposals close and when the Pres Team decides,
+       * said once at the top of the agenda rather than discovered by trying.
+       */
+      var ordinary = meeting.kind === 'ordinary' && meeting.deadlines;
+      var asProposal = ordinary && !meeting.mayEdit;
+      var proposalsShut = asProposal && Date.now() > Date.parse(meeting.deadlines.proposeUntil);
+      if (ordinary) {
+        var dl = meeting.deadlines;
+        agendaPane.appendChild(h('div', { class: 'notice ordinary-box' }, [
+          h('b', { text: t('mtgKindOrdinary') }),
+          h('div', { text: t('ordProposeBy').replace('%d', fmtDate(dl.proposeBy, { weekday: 'long', day: 'numeric', month: 'short' })) }),
+          h('div', { text: t('ordReviewBy').replace('%d', fmtDate(dl.reviewBy, { weekday: 'long', day: 'numeric', month: 'short' })) }),
+          proposalsShut ? h('div', { class: 'hint', text: t('ordClosed') }) : null,
+        ].filter(Boolean)));
+      }
+
+      var canPropose = mine && meeting.status === 'planned' && !proposalsShut;
       // Headings are the standing วาระ from the template — identified by
       // their kind, exactly as the server identifies them. A plain item on a
       // blank agenda is not a heading just because it sits at the top.
@@ -13822,7 +13865,7 @@
          * on screen explaining why. A refusal that explains itself is the
          * whole difference.
          */
-        var addBtn = h('button', { class: 'btn', text: t('mtgAddItem') });
+        var addBtn = h('button', { class: 'btn', text: t(asProposal ? 'ordSend' : 'mtgAddItem') });
         var why = h('span', { class: 'hint add-why', hidden: true });
         addBtn.addEventListener('click', function () {
           why.hidden = true;
@@ -13839,7 +13882,10 @@
             method: 'POST',
             body: { meetingId: meeting.id, title: itemTitle.value.trim(),
                     minutes: Number(itemMins.value), parentId: (pick && pick.value) || null },
-          }).then(function () { veil.remove(); reloadMeetings(); })
+          }).then(function (d) {
+            veil.remove(); reloadMeetings();
+            if (d && d.reviewState === 'pending') mailToast(t('ordSent'));
+          })
             .catch(function (err) { addBtn.disabled = false; fail(errText(err.code)); });
         });
         // Enter is how anybody types a list, so it has to work here too.
@@ -13863,6 +13909,61 @@
       });
 
       if (canPropose) agendaPane.appendChild(addBox(headings));
+
+      /**
+       * Proposals: what is waiting for the Pres Team, and what did not make
+       * it. Only the proposer, the reviewers and whoever runs the meeting are
+       * sent these, so anybody who sees this list has a reason to.
+       */
+      var props = meeting.proposals || [];
+      if (props.length) {
+        var headName = function (id) {
+          var hd = meeting.agenda.filter(function (x) { return x.id === id; })[0];
+          return hd ? hd.number + '. ' + hd.title : '';
+        };
+        agendaPane.appendChild(h('h4', { class: 'ord-head', text: t('ordProposals') }));
+        props.forEach(function (item) {
+          var chip = h('span', { class: 'chip ord-' + item.reviewState, text: t('ordState_' + item.reviewState) });
+          var actions = [];
+          if (item.mayReview) {
+            actions.push(h('button', { class: 'btn sm primary', text: t('ordApprove'), onclick: function () {
+              api('/api/events?do=agenda-review', { method: 'POST', body: { id: item.id, approve: true } })
+                .then(function () { veil.remove(); reloadMeetings(); mailToast(t('ordApproved')); })
+                .catch(function (err) { fail(errText(err.code)); });
+            } }));
+            actions.push(h('button', { class: 'btn sm danger', text: t('ordReject'), onclick: function () {
+              var why = window.prompt(t('ordRejectWhy'));
+              if (why === null) return;
+              if (!why.trim()) { fail(t('errReasonRequired')); return; }
+              api('/api/events?do=agenda-review', { method: 'POST', body: { id: item.id, approve: false, note: why.trim() } })
+                .then(function () { veil.remove(); reloadMeetings(); mailToast(t('ordRejected')); })
+                .catch(function (err) { fail(errText(err.code)); });
+            } }));
+          }
+          if (item.proposedBy === S.user.username && item.reviewState === 'pending') {
+            actions.push(h('button', { class: 'btn sm', text: t('ordWithdraw'), onclick: function () {
+              api('/api/events?do=agenda&id=' + encodeURIComponent(item.id), { method: 'DELETE' })
+                .then(function () { veil.remove(); reloadMeetings(); })
+                .catch(function (err) { fail(errText(err.code)); });
+            } }));
+          }
+          var under = item.parentId ? headName(item.parentId) : '';
+          agendaPane.appendChild(h('div', { class: 'agenda-row ord-row' }, [
+            h('div', { class: 'grow' }, [
+              h('div', {}, [h('b', { text: item.title }), ' ', chip]),
+              h('small', { class: 'hint', text: [
+                under ? t('ordUnder') + ' ' + under : '',
+                item.minutes ? item.minutes + ' ' + t('mtgItemMinutes') : '',
+                t('mtgProposedBy') + ' ' + nameOf(item.proposedBy),
+                item.reviewers && item.reviewers.length && item.reviewState === 'pending'
+                  ? t('ordReviewers') + ' ' + item.reviewers.map(nameOf).join(', ') : '',
+                item.reviewedBy ? t('ordDecidedBy') + ' ' + nameOf(item.reviewedBy) : '',
+              ].filter(Boolean).join(' · ') }),
+              item.reviewNote ? h('div', { class: 'hint', text: '\u201C' + item.reviewNote + '\u201D' }) : null,
+            ].filter(Boolean)),
+          ].concat(actions)));
+        });
+      }
 
       /**
        * The papers.
@@ -14200,6 +14301,7 @@
             guests: draft.guests,
             spaceId: draft.spaceId || null,
             notify: draft.notify,
+            kind: draft.kind,
           };
           if (isNew) {
             body.template = 'blank'; body.agenda = draft.agenda;
@@ -17516,7 +17618,7 @@
       S.unread = res[3].unread;
       S.events = res[4].events;
       S.deptCalendars = res[4].deptCalendars || [];
-      S.meetings = (res[5] && res[5].meetings) || [];
+      S.meetings = shapeMeetings((res[5] && res[5].meetings) || []);
       S.colours = res[4].colours;
       routeFromHash();
       renderShell();
@@ -18670,7 +18772,61 @@
     main.appendChild(h('p', { class: 'hint', text: t('orgPageSub') }));
     main.appendChild(notice);
     orgSection(main, say);
+    presTeamSection(main, say);
     groupSection(main, say);
+  }
+
+  /**
+   * การประชุมสามัญ: which member of the Pres Team decides the proposals from
+   * which ฝ่าย. A ฝ่าย with nobody listed sends its proposals to the admins.
+   */
+  function presTeamSection(main, say) {
+    var box = h('section', { class: 'org-admin pres-team' });
+    main.appendChild(box);
+    var pairs = null;
+    var dirty = false;
+    var mayEditMap = S.user.access === 'admin' || S.user.access === 'coadmin';
+    box.appendChild(h('div', { class: 'empty', text: t('loading') }));
+    api('/api/users?do=pres-team').then(function (d) { pairs = d.pairs || []; draw(); })
+      .catch(function (err) { clear(box); box.appendChild(h('div', { class: 'notice err', text: errText(err.code) })); });
+
+    function draw() {
+      clear(box);
+      var saveBtn = h('button', { class: 'btn primary', text: t('save'), disabled: !dirty, hidden: !mayEditMap, onclick: function () {
+        saveBtn.disabled = true;
+        api('/api/users?do=pres-team', { method: 'PUT', body: { pairs: pairs } })
+          .then(function (d) { pairs = d.pairs || pairs; dirty = false; draw(); say('ok', t('presTeamSaved')); })
+          .catch(function (err) { saveBtn.disabled = false; say('err', errText(err.code)); });
+      } });
+      box.appendChild(h('div', { class: 'page-head sub' }, [h('h2', { text: t('presTeamTitle') }), h('span', { class: 'grow' }), saveBtn]));
+      box.appendChild(h('p', { class: 'hint', text: t('presTeamWhy') }));
+      var people = (S.users || []).filter(function (u) { return u.active !== false; })
+        .sort(function (a, b) { return nameOf(a.username).localeCompare(nameOf(b.username)); });
+      var list = h('div', { class: 'pt-list' });
+      (S.departments || []).forEach(function (d) {
+        var who = pairs.filter(function (p) { return p.department === d.key; });
+        var chips = who.map(function (p) {
+          return h('span', { class: 'chip who' }, [avatarNode(p.username, 'sm'), nameOf(p.username),
+            mayEditMap ? h('button', { type: 'button', class: 'chip-x', 'aria-label': t('remove'), text: '×', onclick: function () {
+              pairs = pairs.filter(function (x) { return !(x.username === p.username && x.department === d.key); });
+              dirty = true; draw();
+            } }) : null].filter(Boolean));
+        });
+        var add = mayEditMap ? h('select', { class: 'pt-add', onchange: function (e) {
+          if (!e.target.value) return;
+          pairs.push({ username: e.target.value, department: d.key });
+          dirty = true; draw();
+        } }, [h('option', { value: '', text: '+ ' + t('presTeamAdd') })].concat(people
+          .filter(function (u) { return !who.some(function (p) { return p.username === u.username; }); })
+          .map(function (u) { return h('option', { value: u.username, text: nameOf(u.username) }); }))) : null;
+        list.appendChild(h('div', { class: 'pt-row' }, [
+          h('b', { class: 'pt-dept', text: deptLabel(d.key) }),
+          h('span', { class: 'selected pt-who' }, chips.length ? chips : [h('span', { class: 'hint', text: t('presTeamNobody') })]),
+          add,
+        ].filter(Boolean)));
+      });
+      box.appendChild(list);
+    }
   }
 
   function orgSection(main, say) {
@@ -20432,7 +20588,7 @@
     var hit = (S.meetings || []).filter(function (x) { return x.id === id; })[0];
     if (hit) { openMeeting(hit); return; }
     API.meetings.list().then(function (d) {
-      S.meetings = d.meetings || S.meetings;
+      S.meetings = d.meetings ? shapeMeetings(d.meetings) : S.meetings;
       var found = (S.meetings || []).filter(function (x) { return x.id === id; })[0];
       if (found) openMeeting(found);
     }).catch(function () {});

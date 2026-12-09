@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-09a';
+window.STRINGS_EN_VERSION = '2026-12-09b';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -347,6 +347,38 @@ Object.assign(window.STRINGS, {
     deptCalAdd: 'Add to department calendar',
     deptCalNew: 'Add to %d calendar',
     deptCalWhy: 'The whole department\'s calendar, kept apart from personal schedules. Everyone in the department sees every entry here; an entry reaches someone\'s own schedule only when it tags them or a department they are in (this one, another one, or people from anywhere).',
+    deptCalWhyMember: 'The whole department\'s calendar, kept apart from personal schedules. Only the department head (or whoever runs the department) can add entries; ask them to put something on it.',
+    mtgKind: 'Meeting type',
+    mtgKindNormal: 'Regular meeting',
+    mtgKindOrdinary: 'Ordinary meeting',
+    mtgKindHint: 'Ordinary meeting: attendees propose agenda items until Tuesday 23:59; the Pres Team member who looks after the proposer’s department decides by Wednesday 23:59.',
+    ordProposeBy: 'Proposals close %d at 23:59.',
+    ordReviewBy: 'The Pres Team decides by %d at 23:59.',
+    ordClosed: 'Proposals are closed.',
+    ordSend: 'Propose item',
+    ordSent: 'Sent to the Pres Team. You will be told the outcome.',
+    ordProposals: 'Proposed items',
+    ordState_pending: 'Awaiting approval',
+    ordState_approved: 'Approved',
+    ordState_rejected: 'Not approved',
+    ordState_expired: 'Not decided in time',
+    ordApprove: 'Approve',
+    ordReject: 'Decline',
+    ordRejectWhy: 'Why is it declined? (the proposer will see this)',
+    ordApproved: 'Approved: it is on the agenda and the proposer has been told.',
+    ordRejected: 'Declined, and the proposer has been told.',
+    ordWithdraw: 'Withdraw',
+    ordUnder: 'under',
+    ordReviewers: 'Decided by:',
+    ordDecidedBy: 'decided by',
+    presTeamTitle: 'Pres Team per department (ordinary meetings)',
+    presTeamWhy: 'Items proposed for an ordinary meeting go to whoever looks after the proposer’s department. A department with nobody listed goes to the admins.',
+    presTeamAdd: 'Add someone',
+    presTeamNobody: 'Nobody yet (goes to admins)',
+    presTeamSaved: 'Saved who looks after each department.',
+    errProposalsClosed: 'Proposals are closed (until Tuesday 23:59 before the meeting).',
+    errReviewClosed: 'The review window has closed (Wednesday 23:59).',
+    errNotReviewer: 'You do not look after the proposer’s department.',
     deptCalEmpty: 'Nothing on the department calendar this month.',
     deptCalOnlyHere: 'On the department calendar only (nobody tagged)',
     deptCalTagWhole: 'Tag all of %d',
@@ -386,7 +418,7 @@ Object.assign(window.STRINGS, {
     csvErr_CSV_TOO_MANY_ROWS: 'More than 300 rows — split it into several files.',
     csvErr_CSV_TOO_BIG: 'The file is too big.',
     errNotInDepartment: 'You are not in this department.',
-    errNotDepartmentHead: 'Importing a whole file is for the department head, co-admins and admins.',
+    errNotDepartmentHead: 'Only the department head, co-admins and admins can add to or import into a department calendar.',
     calAll: 'Committee calendar',
     homeTabProgress: 'Progress',
     workMoreCreate: 'More to create',

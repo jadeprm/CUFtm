@@ -11253,9 +11253,14 @@ head('145. A ฝ่าย calendar of its own, tags into people\'s schedules, an
   ok('...and its ประธานฝ่าย runs it', (r.data.deptCalendars || []).some((c) => c.key === 'content' && c.manage));
 
   r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcMem_Con',
+    body: { title: 'DC ซ้อมภายในฝ่าย (สมาชิก)', startsOn: '2027-01-10', allDay: true, deptCal: 'content' } });
+  ok('a member cannot add to their ฝ่าย calendar; only the ประธานฝ่าย can', r.status === 403 && r.data.error === 'NOT_DEPARTMENT_HEAD', JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcHead_Con',
     body: { title: 'DC ซ้อมภายในฝ่าย', startsOn: '2027-01-10', allDay: true, deptCal: 'content' } });
-  ok('a member puts something on their ฝ่าย calendar', r.status === 201 && r.data.event.deptCal === 'content', JSON.stringify(r.data));
+  ok('...while the ประธานฝ่าย puts something on it', r.status === 201 && r.data.event.deptCal === 'content', JSON.stringify(r.data));
   const dcPlain = r.data.event;
+  r = await call(eventsApi, '/api/events', { as: 'DcMem_Con' });
+  ok('...which the members of the ฝ่าย see', r.data.events.some((e) => e.id === dcPlain.id));
   r = await call(eventsApi, '/api/events', { as: 'DcOut_Other' });
   ok('...which nobody outside the ฝ่าย sees, untagged as it is', !r.data.events.some((e) => e.id === dcPlain.id));
   r = await call(eventsApi, '/api/events', { method: 'POST', as: 'DcOut_Other',
@@ -11276,7 +11281,7 @@ head('145. A ฝ่าย calendar of its own, tags into people\'s schedules, an
   r = await call(eventsApi, '/api/events', { method: 'PATCH', as: 'DcMem_Con', body: { id: dcOther.id, title: 'x' } });
   ok('a member cannot change the ประธานฝ่าย\'s entry', r.status === 403);
   r = await call(eventsApi, '/api/events', { method: 'PATCH', as: 'DcHead_Con', body: { id: dcPlain.id, place: 'ห้อง 2' } });
-  ok('...but the ประธานฝ่าย may change a member\'s', r.status === 200, r.data.error);
+  ok('...but the ประธานฝ่าย may change an entry', r.status === 200, r.data.error);
   ok('...and an edit does not move it off the ฝ่าย calendar', r.data.event.deptCal === 'content' && r.data.event.department === 'content');
 
   // .csv
@@ -11329,6 +11334,128 @@ head('145. A ฝ่าย calendar of its own, tags into people\'s schedules, an
   r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'DcOut_Other', body: { csv: text, dryRun: true } });
   ok('importing my own export again adds nothing, and leaves the ฝ่าย rows alone',
     r.data.added === 0 && r.data.exists === 1 && r.data.skipped >= 2, JSON.stringify(r.data));
+}
+
+head('146. การประชุมสามัญ: attendees propose, the Pres Team approves, the proposer is told');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { ordinaryDeadlines } = await import('../lib/ordinary.js');
+  const { expireAgendaProposals } = await import('../lib/meetingstore.js');
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('ordinary1234');
+  for (const [u, dept, access] of [
+    ['OrdChair', 'secretariat', 'editor'],
+    ['OrdMem_Con', 'content', 'inner'],
+    ['OrdRev', 'exec', 'inner'],
+    ['OrdMem_Oper', 'oper1', 'inner'],
+  ]) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${access}, ${dept}, true, ${pwHash}, ${pwSalt}, now())
+      ON CONFLICT (username) DO UPDATE SET department = EXCLUDED.department, access = EXCLUDED.access,
+        active = true, suspended = false, password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt,
+        email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'ordinary1234' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+
+  // Deadlines: the last Tuesday strictly before, and the Wednesday after it.
+  const fri = ordinaryDeadlines('2027-01-15');
+  const tue = ordinaryDeadlines('2027-01-19');
+  const wed = ordinaryDeadlines('2027-01-13');
+  ok('a Friday meeting: proposals close Tuesday, review closes Wednesday, at 23:59 Bangkok',
+    fri.proposeBy === '2027-01-12' && fri.reviewBy === '2027-01-13' && fri.proposeUntil === '2027-01-12T16:59:59.000Z');
+  ok('a Tuesday meeting counts back to the Tuesday before; a Wednesday meeting to the day before',
+    tue.proposeBy === '2027-01-12' && wed.proposeBy === '2027-01-12' && wed.reviewBy === '2027-01-13');
+
+  // Who looks after what: content → OrdRev for this test; oper1 nobody → admins.
+  r = await call(usersApi, '/api/users?do=pres-team', { as: 'admin' });
+  ok('the Pres Team map is readable', r.status === 200 && Array.isArray(r.data.pairs), JSON.stringify(r.data));
+  const savedPairs = r.data.pairs;
+  r = await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'OrdMem_Con', body: { pairs: [] } });
+  ok('...and only admins change it', r.status === 403);
+  r = await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin',
+    body: { pairs: savedPairs.filter((p) => p.department !== 'content' && p.department !== 'oper1').concat([{ username: 'OrdRev', department: 'content' }]) } });
+  ok('an admin sets who looks after which ฝ่าย', r.status === 200 && r.data.pairs.some((p) => p.username === 'OrdRev' && p.department === 'content'), JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: [{ username: 'OrdRev', department: 'nope' }] } });
+  ok('...refusing a ฝ่าย that does not exist', r.status === 400 && r.data.error === 'BAD_DEPARTMENT');
+
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'OrdChair',
+    body: { title: 'ORD ประชุมสามัญ', meetsOn: '2027-03-05', meetsAt: '18:00', kind: 'ordinary', template: 'blank',
+            people: ['OrdChair', 'OrdMem_Con', 'OrdRev', 'OrdMem_Oper'] } });
+  ok('an ordinary meeting is created', r.status === 201 || r.status === 200, JSON.stringify(r.data));
+  const ordId = r.data.id || r.data.meeting?.id;
+  const ordOf = async (who) => (await call(eventsApi, '/api/events?do=meetings', { as: who })).data.meetings.find((m) => m.id === ordId);
+  let m = await ordOf('OrdChair');
+  ok('...knowing its kind and its deadlines', m.kind === 'ordinary' && m.deadlines?.proposeBy === '2027-03-02' && m.deadlines?.reviewBy === '2027-03-03', JSON.stringify(m && m.deadlines));
+
+  await sql`DELETE FROM notifications WHERE username IN ('OrdChair', 'OrdMem_Con', 'OrdRev', 'OrdMem_Oper')`;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'POST', as: 'OrdMem_Con',
+    body: { meetingId: ordId, title: 'ORD ขออนุมัติงบเนื้อหา', minutes: 10 } });
+  ok('an attendee\'s item goes in as a proposal, to whoever looks after their ฝ่าย',
+    r.status === 201 && r.data.reviewState === 'pending' && JSON.stringify(r.data.reviewers) === '["OrdRev"]', JSON.stringify(r.data));
+  const propA = r.data.id;
+  ok('...and the reviewer is told', (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'OrdRev' AND title LIKE 'วาระเสนอรออนุมัติ%'`)[0].n === 1);
+
+  m = await ordOf('OrdMem_Oper');
+  ok('another attendee does not see a proposal that is not approved', !m.agenda.some((a) => a.id === propA));
+  m = await ordOf('OrdMem_Con');
+  ok('...the proposer sees it, waiting', m.agenda.some((a) => a.id === propA && a.reviewState === 'pending' && !a.mayReview));
+  m = await ordOf('OrdRev');
+  ok('...and the reviewer sees it with the right to decide', m.agenda.some((a) => a.id === propA && a.mayReview === true));
+
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'OrdMem_Oper', body: { id: propA, approve: true } });
+  ok('somebody who does not look after that ฝ่าย cannot decide it', r.status === 403 && r.data.error === 'NOT_REVIEWER', JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'OrdRev', body: { id: propA, approve: false } });
+  ok('turning one down needs a reason', r.status === 400 && r.data.error === 'REASON_REQUIRED');
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'OrdRev', body: { id: propA, approve: true } });
+  ok('the reviewer approves it', r.status === 200 && r.data.reviewState === 'approved', JSON.stringify(r.data));
+  ok('...and the proposer is told it passed', (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'OrdMem_Con' AND title LIKE 'วาระที่เสนอผ่าน%'`)[0].n === 1);
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'OrdRev', body: { id: propA, approve: false, note: 'x' } });
+  ok('a decision is not made twice', r.status === 409);
+  m = await ordOf('OrdMem_Oper');
+  ok('once approved, everybody sees it on the agenda, numbered', m.agenda.some((a) => a.id === propA && a.reviewState === 'approved' && a.number === '1'));
+
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'POST', as: 'OrdMem_Oper',
+    body: { meetingId: ordId, title: 'ORD ขอเวลาซ้อม', minutes: 5 } });
+  const propB = r.data.id;
+  ok('a ฝ่าย that nobody looks after sends its proposals to the admins', r.data.reviewState === 'pending' && !r.data.reviewers.includes('OrdRev') && r.data.reviewers.length > 0, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'admin', body: { id: propB, approve: false, note: 'ซ้ำกับวาระอื่น' } });
+  ok('an admin turns it down with a reason', r.status === 200 && r.data.reviewState === 'rejected', JSON.stringify(r.data));
+  ok('...and the proposer is told it did not pass, and why',
+    (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'OrdMem_Oper' AND title LIKE 'วาระที่เสนอไม่ผ่าน%' AND body LIKE '%ซ้ำกับวาระอื่น%'`)[0].n === 1);
+  m = await ordOf('OrdMem_Oper');
+  ok('the proposer still sees it, marked not passed with the reason', m.agenda.some((a) => a.id === propB && a.reviewState === 'rejected' && a.reviewNote === 'ซ้ำกับวาระอื่น'));
+  m = await ordOf('OrdMem_Con');
+  ok('...nobody else on the guest list does', !m.agenda.some((a) => a.id === propB));
+
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'POST', as: 'OrdChair',
+    body: { meetingId: ordId, title: 'ORD วาระจากประธานการประชุม', minutes: 15 } });
+  ok('whoever runs the meeting adds straight onto the agenda', r.status === 201 && !r.data.reviewState, JSON.stringify(r.data));
+
+  // After Tuesday: closed to proposals; after Wednesday: undecided ones expire.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'OrdChair',
+    body: { title: 'ORD ประชุมที่เลยกำหนด', meetsOn: '2026-12-04', kind: 'ordinary', template: 'blank',
+            people: ['OrdChair', 'OrdMem_Con', 'OrdRev'] } });
+  const pastId = r.data.id || r.data.meeting?.id;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'POST', as: 'OrdMem_Con',
+    body: { meetingId: pastId, title: 'ORD สาย', minutes: 5 } });
+  ok('after Tuesday 23:59 a proposal is refused', r.status === 400 && r.data.error === 'PROPOSALS_CLOSED', JSON.stringify(r.data));
+  await sql`INSERT INTO meeting_agenda (id, meeting_id, slot, title, minutes, proposed_by, review_state, review_dept, proposed_at)
+            VALUES ('ag_ord_late', ${pastId}, 1, 'ORD ค้างพิจารณา', 5, 'OrdMem_Con', 'pending', 'content', now())`;
+  r = await call(eventsApi, '/api/events?do=agenda-review', { method: 'POST', as: 'OrdRev', body: { id: 'ag_ord_late', approve: true } });
+  ok('after Wednesday 23:59 the reviewer can no longer decide', r.status === 403 && r.data.error === 'REVIEW_CLOSED', JSON.stringify(r.data));
+  const exp = await expireAgendaProposals(sql);
+  ok('the hourly run marks what nobody decided as expired', exp.expired >= 1 &&
+    (await sql`SELECT review_state FROM meeting_agenda WHERE id = 'ag_ord_late'`)[0].review_state === 'expired');
+  ok('...and tells the proposer it did not pass',
+    (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'OrdMem_Con' AND body LIKE '%ORD ค้างพิจารณา%'`)[0].n === 1);
+  ok('...once', (await expireAgendaProposals(sql)).expired === 0);
+
+  // Leave the arrangement as it was.
+  await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: savedPairs } });
+  await sql`DELETE FROM meetings WHERE id IN (${ordId}, ${pastId})`;
+  await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);

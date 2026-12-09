@@ -15,6 +15,7 @@ import {
   addAgendaItem, editAgendaItem, removeAgendaItem, replyToInvitation, canSeeMeeting, canEditMeeting,
   addAttachment, moveAttachment, removeAttachment, downloadAttachment,
   handleChairNote, handleActionItems, convertActionItem,
+  reviewAgendaItem, expireAgendaProposals, proposalLens,
 } from '../lib/meetingstore.js';
 import { meetingNoticePdf } from '../lib/meetingnotice.js';
 import { circleSummary } from '../lib/circles.js';
@@ -233,7 +234,7 @@ async function handler(request) {
      * spoken for. The work itself is in lib/meetingstore.js.
      */
     if (action.startsWith('meeting') || action.startsWith('mtg') ||
-        action === 'agenda' || action === 'reply' || action === 'notice') {
+        action === 'agenda' || action === 'agenda-review' || action === 'reply' || action === 'notice') {
       const roster = await sql`SELECT * FROM users`;
       const secretary = isSecretary(me);
       const kit = { people: roster, isSecretary: secretary, json };
@@ -243,7 +244,11 @@ async function handler(request) {
         if (forPrincipal && !actsForOrSelf(me, forPrincipal, 'meetings')) {
           return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
         }
-        const all = await assembleMeetings(sql, roster);
+        // Proposals nobody decided in time are closed off here as well as by
+        // the hourly run, so the page never shows a stale "waiting".
+        await expireAgendaProposals(sql).catch((e) => console.error('[ordinary] expire', e));
+        const all = await assembleMeetings(sql, roster, { withProposals: true });
+        const lens = await proposalLens(sql);
         return json({
           meetings: all
             .filter((m) => canSeeMeeting(me, m, m.people, { isSecretary: secretary }))
@@ -258,7 +263,8 @@ async function handler(request) {
                 ? { forReply: (m.people.find((p) => p.username === forPrincipal) || {}).reply || null }
                 : {}),
               mayEdit: canEditMeeting(me, m, { isSecretary: secretary }),
-            })),
+            }))
+            .map((m) => lens(me, m, m.mayEdit)),
           circles: circleSummary(roster),
         });
       }
@@ -267,6 +273,7 @@ async function handler(request) {
       if (action === 'meeting' && request.method === 'DELETE') return removeMeeting(sql, me, url.searchParams.get('id'), kit, url.searchParams.get('scope') || 'one');
       if (action === 'agenda' && request.method === 'POST') return addAgendaItem(sql, me, await request.json().catch(() => ({})), kit);
       if (action === 'agenda' && request.method === 'PATCH') return editAgendaItem(sql, me, await request.json().catch(() => ({})), kit);
+      if (action === 'agenda-review' && request.method === 'POST') return reviewAgendaItem(sql, me, await request.json().catch(() => ({})), kit);
       if (action === 'agenda' && request.method === 'DELETE') return removeAgendaItem(sql, me, url.searchParams.get('id'), kit);
       if (action === 'reply' && request.method === 'POST') {
         return replyToInvitation(sql, me, await request.json().catch(() => ({})), {
@@ -370,7 +377,7 @@ async function handler(request) {
 
       const deptCal = body.deptCal ? clean(body.deptCal, 32) : null;
       if (deptCal && !isDepartment(deptCal)) return json({ error: 'BAD_DEPARTMENT' }, 400);
-      if (deptCal && !inDeptCalendar(me, deptCal)) return json({ error: 'NOT_IN_DEPARTMENT' }, 403);
+      if (deptCal && !mayManageDeptCalendar(me, deptCal)) return json({ error: inDeptCalendar(me, deptCal) ? 'NOT_DEPARTMENT_HEAD' : 'NOT_IN_DEPARTMENT' }, 403);
 
       if (!await claimOnce(sql, me.username, 'event', body)) return json({ error: 'DUPLICATE_REQUEST' }, 409);
       const id = `e_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;

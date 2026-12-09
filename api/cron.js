@@ -8,6 +8,7 @@ import { lineConfigured, push, pageLink } from '../lib/line.js';
 import { flex, listBubble } from '../lib/lineflex.js';
 import { sayDate, MARK, PRIORITY_TH, MENU as LINE_MENU } from '../lib/linecmd.js';
 import { sweepToDrive } from '../lib/docarchive.js';
+import { expireAgendaProposals } from '../lib/meetingstore.js';
 import { syncAllGoogleTasks } from '../lib/googletasks.js';
 import { issueExternalInvite } from './documents.js';
 import { pendingStep } from '../lib/approval.js';
@@ -554,6 +555,11 @@ async function handler(request) {
     error: String(err?.message || err).slice(0, 120),
   }));
 
+  // การประชุมสามัญ: proposals nobody decided by Wednesday night.
+  const agendaProposals = await expireAgendaProposals(sql).catch((err) => ({
+    error: String(err?.message || err).slice(0, 120),
+  }));
+
   await sql`
     INSERT INTO meta (key, value) VALUES ('last_cron', ${new Date().toISOString()})
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
@@ -575,6 +581,7 @@ async function handler(request) {
     roster,
     googleTasks,
     externalSigners,
+    agendaProposals,
     secured: Boolean(secret),
     // Which scheduler this run came from, so a glance at the answer says
     // whether Vercel's own cron is the thing calling it.

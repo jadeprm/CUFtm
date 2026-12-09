@@ -11,6 +11,18 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-09 (b) — การประชุมสามัญ (proposed agenda, Pres Team approval) · ปฏิทินฝ่าย for heads only · version `2026-12-09b`
+
+* **ปฏิทินฝ่าย: only the ประธานฝ่าย adds.** `POST /api/events` with `deptCal` now needs `mayManageDeptCalendar` (is_head, Editor+ in that ฝ่าย, co-admin, admin); a member gets `NOT_DEPARTMENT_HEAD`, somebody outside `NOT_IN_DEPARTMENT`. Members still see the calendar; the add button is hidden for them and the hint tells them to ask their head.
+* **การประชุมสามัญ (`lib/ordinary.js`, `meetings.kind = 'ordinary'`).** A meeting type chosen in the meeting form ("ประเภทการประชุม").
+  * **Deadlines** are computed from the meeting date, not stored: proposals close on the last Tuesday strictly before the meeting at 23:59 Bangkok; the Pres Team decides by the Wednesday after it, 23:59.
+  * **Proposals.** An invited attendee who does not run the meeting adds an item as a proposal (`meeting_agenda.review_state = 'pending'`, `review_dept` = their home ฝ่าย). After Tuesday they get `PROPOSALS_CLOSED`. Whoever runs the meeting (creator, secretary, admin) still adds straight onto the agenda.
+  * **Who decides:** `pres_oversight (username, department)`. Seeded once (meta `pres_oversight_seeded`) with: เจตน์ — การเงิน, หาทุน, Merch, ISD, เลขานุการ, เนื้อหา; กร — เนื้อหา; ต๊อดติ — อำนวยการ 1–3; แก้ว — Marketing, กฎหมาย, HR, ร้านค้า, ประชาสัมพันธ์. Matched by username then nickname; Merch/ISD only if a ฝ่าย with that name exists. Edited on สมาชิกและฝ่าย (`GET/PUT /api/users?do=pres-team`, admins and co-admins). A ฝ่าย nobody looks after goes to the admins.
+  * **Deciding:** `POST /api/events?do=agenda-review {id, approve, note}` — the reviewers of that ฝ่าย until Wednesday 23:59 (`REVIEW_CLOSED` after), admins and co-admins any time; turning one down needs a reason. Approved items join the numbered agenda everybody sees; pending/declined/expired ones are shown only to the proposer, the reviewers and whoever runs the meeting, in a "วาระที่เสนอ" list under the agenda.
+  * **Notifications (bell + push, category ประชุม):** reviewers on each proposal; the proposer on approval, on refusal (with the reason) and when nobody decided in time — the hourly cron (`expireAgendaProposals`) marks those `expired` once.
+  * Repeating meetings copy the kind and only the approved agenda.
+* **Tests.** `test/run.mjs` §145 updated (member add → 403), new §146.
+
 ## 2026-12-09 (a) — ปฏิทินฝ่าย, tags into personal schedules, .csv import/export · version `2026-12-09a`
 
 * **ปฏิทินฝ่าย (`#/deptcal`, third tab beside ตารางของฉัน and ปฏิทินรวม).** Each ฝ่าย has its own calendar, kept apart from personal schedules and from the committee calendar. Stored as ordinary events with the new `events.dept_cal` column (the owning ฝ่าย key; NULL for every other event), so reminders, codes, sharing and the event window all work as before.

@@ -105,7 +105,7 @@
   /* ---------- domain service clients ------------------------------------- */
 
   var FairAPI = {
-    version: '2026-12-09a',
+    version: '2026-12-09b',
     url: resolveUrl,
     qs: qs,
     request: request,

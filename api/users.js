@@ -15,6 +15,7 @@ import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
 import { unlinkDrive } from '../lib/googlecal.js';
 import { driveStatus } from '../lib/drive.js';
 import { archiveGraceDays, sweepToDrive } from '../lib/docarchive.js';
+import { oversight, setOversight } from '../lib/ordinary.js';
 import {
   availabilityOf, setAvailability, addBlock, removeBlock, checkClashes,
 } from '../lib/availstore.js';
@@ -197,6 +198,18 @@ async function handler(request) {
 
   const url = requestUrl(request);
   const action = url.searchParams.get('do');
+
+  // ---- การประชุมสามัญ: which Pres Team member looks after which ฝ่าย -----
+  if (action === 'pres-team' && request.method === 'GET') {
+    return json({ pairs: await oversight(sql) });
+  }
+  if (action === 'pres-team' && (request.method === 'PUT' || request.method === 'POST')) {
+    if (me.access !== 'admin' && me.access !== 'coadmin') return json({ error: 'ADMINS_ONLY' }, 403);
+    const body = await request.json().catch(() => ({}));
+    const out = await setOversight(sql, body.pairs);
+    if (out.error) return json(out, 400);
+    return json(out);
+  }
 
   /**
    * When people are free, and who is already spoken for.
@@ -595,7 +608,7 @@ async function handler(request) {
   // ---- directory ---------------------------------------------------------
   // `?do=org` is the one other GET on this endpoint, and it is answered
   // further down; without this it would be swallowed by the directory.
-  if (request.method === 'GET' && !['org', 'groups', 'tags', 'registrations', 'avatar', 'assistants'].includes(action)) {
+  if (request.method === 'GET' && !['org', 'groups', 'tags', 'registrations', 'avatar', 'assistants', 'pres-team'].includes(action)) {
     const rows = await everybody(sql);
     const grants = await departmentsByUser(sql);
     return json({

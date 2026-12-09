@@ -3094,3 +3094,18 @@ body[data-page="secdesk"] { --page: var(--f-teal); }
 .dc-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .csv-issues { margin: 6px 0 0; padding-left: 18px; font-size: 13px; max-height: 14rem; overflow: auto; }
 @media (max-width: 640px) { .dc-item { flex-wrap: wrap; } .dc-when { min-width: 0; } }
+
+/* การประชุมสามัญ: deadlines, proposals and the Pres Team map */
+.ordinary-box { display: grid; gap: .15rem; margin-bottom: .6rem; }
+.ord-head { margin: .9rem 0 .3rem; }
+.ord-row { align-items: flex-start; gap: .5rem; flex-wrap: wrap; }
+.ord-row .grow { min-width: 12rem; }
+.chip.ord-pending { background: color-mix(in srgb, #d99a00 18%, transparent); }
+.chip.ord-rejected, .chip.ord-expired { background: var(--danger-soft); color: var(--danger); }
+.chip.ord-approved { background: var(--done-soft, #e6f4ea); }
+.pt-list { display: grid; gap: .4rem; }
+.pt-row { display: grid; grid-template-columns: minmax(8rem, 12rem) 1fr 15rem; gap: .5rem; align-items: center;
+  padding: .4rem 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.08)); }
+.pt-row .pt-who { display: flex; flex-wrap: wrap; gap: .3rem; }
+.chip-x { border: 0; background: none; cursor: pointer; padding: 0 .15rem; font-size: 1rem; line-height: 1; color: inherit; }
+@media (max-width: 640px) { .pt-row { grid-template-columns: 1fr; } }
