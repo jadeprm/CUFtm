@@ -11743,6 +11743,8 @@ head('SEC-2. Document concurrency and archive integrity');
 
   // The same person bounced and revived it, so (SEC-1) the earlier approvals
   // were taken back: walk it to the secretary again before sending.
+  // The writer's own step was reset too, so the writer signs again first.
+  await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: arcId } });
   await sec2ToSecretary(arcId);
   const [sentFile] = await sql`SELECT sha256 FROM doc_files WHERE doc_id = ${arcId} AND kind = 'signed'`;
   r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
@@ -11750,7 +11752,8 @@ head('SEC-2. Document concurrency and archive integrity');
   ok('the corrected letter is uploaded when it is sent, not skipped',
     r.status === 200 && r.data.archived?.uploaded === true && arcSent.drive_file_id &&
     arcSent.drive_file_id !== arcBefore.drive_file_id,
-    JSON.stringify([r.status, r.data.error, r.data.archived]));
+    JSON.stringify([r.status, r.data.error, r.data.archived,
+      (await sql`SELECT role, username, state FROM doc_steps WHERE doc_id = ${arcId} ORDER BY position`)]));
   ok('...and the Drive copy on record is of the letter actually sent',
     Boolean(sentFile && arcSent.drive_sha256 === sentFile.sha256), JSON.stringify([arcSent.drive_sha256, sentFile?.sha256]));
 
