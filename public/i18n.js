@@ -1275,6 +1275,7 @@ window.STRINGS = {
     clashOffDay: 'ปกติไม่ว่างวัน%d',
     clashOutsideHours: 'วัน%dว่างเฉพาะ %w',
     clashBooked: '%a มี%kอยู่แล้ว · %s',
+    clashBusy: '%a–%b ไม่ว่าง (มีนัดอื่นอยู่แล้ว)',
     clashBack: 'ย้อนกลับ',
     clashAnyway: 'บันทึกต่อไป',
     clashPrioritise: 'ให้อันนี้สำคัญกว่า',

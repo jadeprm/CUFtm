@@ -1255,6 +1255,7 @@ Object.assign(window.STRINGS, {
     clashOffDay: 'Not normally free on %d',
     clashOutsideHours: 'On %d they are only free %w',
     clashBooked: '%a already has a %k \u00b7 %s',
+    clashBusy: 'Busy %a–%b (already booked)',
     clashBack: 'Go back',
     clashAnyway: 'Save anyway',
     clashPrioritise: 'Make this one count',

@@ -19,7 +19,13 @@ import { oversight, setOversight } from '../lib/ordinary.js';
 import {
   availabilityOf, setAvailability, addBlock, removeBlock, checkClashes,
 } from '../lib/availstore.js';
-import { accessSet } from '../lib/scope.js';
+import { accessSet, canSeeTask } from '../lib/scope.js';
+import { spaceIdsFor } from '../lib/spaces.js';
+import { assembleMeetings } from '../lib/meetingstore.js';
+import { canSeeMeeting } from '../lib/meeting.js';
+import { isSecretary } from '../lib/approval.js';
+import { assembled as assembledTasks } from './tasks.js';
+import { assembledEvents, canSeeEvent } from './events.js';
 import { withNode } from '../lib/http.js';
 import {
   APPROVER_ACCESS, approveRegistration, rejectRegistration, sendInvite, cannotDecide, cleanEmail, EMAIL_SHAPE,
@@ -187,6 +193,34 @@ const directoryRow = (u, grants = {}, viewer = null) => ({
   // signed-in person, and that token grants read access to someone's tasks.
 });
 
+/**
+ * Whether `me` may be told what a clashing booking is, by the rules the task,
+ * event and meeting lists use. Each kind is loaded only if a clash of that
+ * kind turned up, and once per request.
+ */
+function clashVisibility(sql, me, roster) {
+  const loaded = {};
+  const load = (kind) => (loaded[kind] ||= (async () => {
+    if (kind === 'task') {
+      if (me.spaceIds === undefined) me.spaceIds = await spaceIdsFor(sql, me);
+      return new Map((await assembledTasks(sql)).map((t) => [t.id, t]));
+    }
+    if (kind === 'event') return new Map((await assembledEvents(sql)).map((e) => [e.id, e]));
+    if (kind === 'meeting') {
+      return new Map((await assembleMeetings(sql, roster)).map((m) => [m.id, m]));
+    }
+    return new Map();
+  })());
+  return async (kind, id) => {
+    const item = (await load(kind)).get(id);
+    if (!item) return false;
+    if (kind === 'task') return canSeeTask(me, item);
+    if (kind === 'event') return canSeeEvent(me, item);
+    if (kind === 'meeting') return canSeeMeeting(me, item, item.people, { isSecretary: isSecretary(me) });
+    return false;
+  };
+}
+
 async function handler(request) {
   if (!hasDatabase) return noDatabase();
 
@@ -263,8 +297,14 @@ async function handler(request) {
         actor = resolved.effectiveUser;
       }
       const roster = await sql`SELECT username, display_name, access FROM users`;
-      return checkClashes(sql, actor, body,
-        { json, people: roster.map((p) => ({ ...p, displayName: p.display_name })) });
+      return checkClashes(sql, actor, body, {
+        json,
+        people: roster.map((p) => ({ ...p, displayName: p.display_name })),
+        // What the clash may NAME is decided for the person asking — not for
+        // whoever they act as — by the same rules each list uses.
+        viewer: me,
+        maySee: clashVisibility(sql, me, roster),
+      });
     }
   }
 
