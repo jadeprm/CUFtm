@@ -345,12 +345,13 @@ async function handler(request) {
       if (secret?.password_hash) {
         // Counted with failed sign-ins, so a session cannot be used to guess
         // the password here without limit.
-        const rate = await checkLoginRateLimit(sql, me.username);
+        // Taken before the check, like a sign-in, so parallel guesses each count.
+        const rate = await beginLoginAttempt(sql, me.username);
         if (!rate.allowed) return json({ error: 'TOO_MANY_ATTEMPTS', retryAfter: rate.retryAfter }, 429);
         if (!await verifyPassword(String(body.password ?? ''), secret.password_hash, secret.password_salt)) {
-          await recordFailedLogin(sql, me.username);
           return json({ error: 'WRONG_PASSWORD' }, 403);
         }
+        await cancelLoginAttempt(sql, me.username);
       }
       const sent = await issueCode(sql, { purpose: 'bind', subject: me.username, email });
       if (!sent.ok) {
