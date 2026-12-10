@@ -13019,6 +13019,10 @@
         .replace('%d', t('day_' + c.day))
         .replace('%w', (c.windows || []).join(', '));
     }
+    // Something the asker may not open: only that the hours are taken.
+    if (c.kind === 'busy') {
+      return t('clashBusy').replace('%a', c.at || '').replace('%b', c.to || '');
+    }
     var what = c.what === 'meeting' ? t('navMeetings')
       : c.what === 'event' ? t('navEvents') : t('navAll');
     return t('clashBooked')
@@ -13047,7 +13051,7 @@
               h('b', { text: p.displayName || p.username }),
             ]),
             h('ul', { class: 'clash-why' }, p.clashes.map(function (c) {
-              return h('li', { class: c.kind === 'booked' ? 'booked' : 'away',
+              return h('li', { class: c.kind === 'booked' || c.kind === 'busy' ? 'booked' : 'away',
                                text: clashLine(c) });
             })),
           ]);

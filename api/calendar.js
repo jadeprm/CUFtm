@@ -6,7 +6,8 @@ import { assembledEvents, canSeeEvent } from './events.js';
 import { assembleMeetings } from '../lib/meetingstore.js';
 import { canSeeMeeting } from '../lib/meeting.js';
 import { isSecretary } from '../lib/approval.js';
-import { accessSet } from '../lib/scope.js';
+import { accessSet, canSeeTask } from '../lib/scope.js';
+import { spaceIdsFor } from '../lib/spaces.js';
 import { currentUser } from '../lib/auth.js';
 import { actsForOrSelf, assistingForUser } from '../lib/assistants.js';
 import {
@@ -122,6 +123,9 @@ async function handler(request) {
   const scope = SCOPES.includes(asked) ? asked : 'mine';
 
   let owner;
+  // Whoever is actually asking: the signed-in person, or the token's owner.
+  // Differs from `owner` only when an assistant opens their principal's feed.
+  let viewer;
   if (!token && forParam) {
     const me = await currentUser(request, sql);
     if (!me) return json({ error: 'NOT_SIGNED_IN' }, 401);
@@ -131,6 +135,7 @@ async function handler(request) {
       WHERE username = ${forParam} AND active = true AND suspended = false`;
     if (!targetRow) return json({ error: 'NO_SUCH_USER' }, 404);
     owner = targetRow;
+    viewer = me;
   } else {
     if (!token || token.length < 20) return json({ error: 'BAD_TOKEN' }, 401);
 
@@ -162,6 +167,7 @@ async function handler(request) {
     } else {
       owner = tokenOwner;
     }
+    viewer = tokenOwner;
   }
 
   owner.departments = (
@@ -169,7 +175,7 @@ async function handler(request) {
   ).map((r) => r.department);
   const mine = [...accessSet(owner)];
 
-  const rows =
+  let rows =
     scope === 'events'
       ? []
       : scope === 'all'
@@ -188,6 +194,61 @@ async function handler(request) {
               JOIN task_people p ON p.task_id = t.id
               WHERE p.username = ${owner.username} AND t.due_date IS NOT NULL
               ORDER BY t.due_date`;
+
+  /**
+   * The wider task feeds carry only what the task list would show.
+   *
+   * 'all' used to be every dated task in the fair, so any member's token plus
+   * &scope=all read every ฝ่าย's work — titles, descriptions, who is on it.
+   * Each task now has to pass canSeeTask for the feed's owner. When somebody
+   * else opens the feed (an assistant with &for=principal), a task must also
+   * be one they could open themselves, or one the principal is personally on
+   * — the same deadlines the principal's 'mine' feed already gives them.
+   * 'mine' is untouched: it is the owner's own tasks by definition.
+   *
+   * Only the fields canSeeTask reads are loaded, and only for these rows:
+   * Google polls the feed, and the full task assembly is far heavier.
+   */
+  if (rows.length && (scope === 'all' || scope === 'dept')) {
+    const ready = async (u) => {
+      if (!u.departments) {
+        u.departments = (
+          await sql`SELECT department FROM user_departments WHERE username = ${u.username}`
+        ).map((r) => r.department);
+      }
+      if (u.assisting === undefined) u.assisting = await assistingForUser(sql, u.username);
+      if (u.spaceIds === undefined) u.spaceIds = await spaceIdsFor(sql, u);
+      return u;
+    };
+    await ready(owner);
+    const otherViewer = viewer && viewer.username !== owner.username ? await ready(viewer) : null;
+
+    const rowIds = rows.map((r) => r.id);
+    const shape = new Map(rows.map((r) => [r.id, {
+      id: r.id, createdBy: r.created_by, onBehalfOf: r.on_behalf_of || '',
+      spaceId: r.space_id || null, department: r.department || null,
+      assignees: [], viewers: [], departments: [], parts: [],
+    }]));
+    for (const p of await sql`SELECT task_id, username FROM task_people WHERE task_id = ANY(${rowIds})`) {
+      shape.get(p.task_id)?.assignees.push(p.username);
+    }
+    for (const v of await sql`SELECT task_id, username FROM task_viewers WHERE task_id = ANY(${rowIds})`) {
+      shape.get(v.task_id)?.viewers.push(v.username);
+    }
+    for (const d of await sql`SELECT task_id, department FROM task_departments WHERE task_id = ANY(${rowIds})`) {
+      shape.get(d.task_id)?.departments.push({ key: d.department });
+    }
+    for (const x of await sql`
+      SELECT task_id, assignee FROM task_parts WHERE task_id = ANY(${rowIds}) AND assignee IS NOT NULL`) {
+      shape.get(x.task_id)?.parts.push({ assignee: x.assignee });
+    }
+    rows = rows.filter((r) => {
+      const t = shape.get(r.id);
+      if (!canSeeTask(owner, t)) return false;
+      if (!otherViewer) return true;
+      return t.assignees.includes(owner.username) || canSeeTask(otherViewer, t);
+    });
+  }
 
   const ids = rows.map((r) => r.id);
   const people = ids.length

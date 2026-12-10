@@ -11458,5 +11458,163 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
 }
 
+head('SEC-9. Calendar privacy: clashes, the everything feed, and exports nobody can booby-trap');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { toCsv, parseCsv, unFormula } = await import('../lib/calcsv.js');
+  const { buildIcs } = await import('../lib/ics.js');
+  const { DEPARTMENTS: DEPTS } = await import('../lib/departments.js');
+  const farDept = DEPTS.find((d) => d.key !== 'content' && !d.hidden && !d.parent && d.key !== 'exec').key;
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('sec9Pass123');
+  await sql`
+    INSERT INTO users (username, nickname, display_name, access, department, is_head, active, password_hash, password_salt)
+    VALUES ('Sec9Mem_Con', 'Sec9', 'Sec9Mem_Con', 'inner', 'content', false, true, ${pwHash}, ${pwSalt})
+    ON CONFLICT (username) DO UPDATE SET department = 'content', access = 'inner', active = true, suspended = false,
+      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt`;
+  await sql`INSERT INTO user_departments (username, department) VALUES ('Sec9Mem_Con', 'content') ON CONFLICT DO NOTHING`;
+  await sql`DELETE FROM login_attempts`;
+  r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'Sec9Mem_Con', password: 'sec9Pass123' }, remember: 'sec9mem' });
+  ok('(Sec9Mem_Con signed in)', r.status === 200, r.data.error);
+
+  const D = '2027-02-10';
+  // The chair's day: a private meeting, an event only they are on, a task in
+  // another ฝ่าย, and a day away with a reason that is nobody else's business.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 private meeting', meetsOn: D, meetsAt: '10:00', endsAt: '11:00', people: ['Jade_Pres'] } });
+  const s9Mtg = r.data.id || r.data.meeting?.id;
+  ok('(the chair has a private meeting)', r.status === 201 && Boolean(s9Mtg), JSON.stringify(r.data).slice(0, 80));
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 private event', startsOn: D, startsAt: '10:00', endsAt: '11:00', allDay: false,
+            people: ['Jade_Pres'], notify: [] } });
+  const s9Ev = r.data.event?.id;
+  ok('(…an event only they are on)', Boolean(s9Ev), JSON.stringify(r.data).slice(0, 80));
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 secret president task', description: 'SEC9 confidential detail', dueDate: D, dueTime: '10:30',
+            department: farDept, assignees: ['Jade_Pres'], notify: [] } });
+  const s9Task = r.data.task?.id;
+  ok('(…a task in another ฝ่าย)', r.status === 201 && Boolean(s9Task), JSON.stringify(r.data).slice(0, 80));
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 task for the member', dueDate: D, dueTime: '10:00', department: farDept,
+            assignees: ['Sec9Mem_Con'], notify: [] } });
+  const s9MemTask = r.data.task?.id;
+  r = await call(usersApi, '/api/users?do=block', { method: 'POST', as: 'admin',
+    body: { fromOn: D, toOn: D, fromAt: '09:00', toAt: '12:00', reason: 'SEC9 ลาป่วย' } });
+  ok('(…and a day away with a reason)', r.status === 200, JSON.stringify(r.data).slice(0, 80));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'sec9mem',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const memView = JSON.stringify(r.data);
+  const memClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  ok('a member asking about the chair is told the chair is busy',
+    r.status === 200 && memClashes.filter((c) => c.kind === 'busy').length >= 3, memView.slice(0, 200));
+  ok('...but not what with: no titles, codes, ids or who set it',
+    !memView.includes('SEC9') && memClashes.every((c) => c.kind !== 'booked' && !c.title && !c.id && !c.code && !c.createdBy),
+    memView.slice(0, 200));
+  ok('...each busy stretch still carries its hours',
+    memClashes.filter((c) => c.kind === 'busy').every((c) => c.at && c.to), memView.slice(0, 200));
+  const memAway = memClashes.find((c) => c.kind === 'away');
+  ok('...and the day away shows its dates but not its reason',
+    Boolean(memAway) && memAway.reason === '' && memAway.from === D, JSON.stringify(memAway));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'sec9mem',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Sec9Mem_Con'] } });
+  const ownBooked = (r.data.clashes[0] || { clashes: [] }).clashes.find((c) => c.kind === 'booked');
+  ok('what the member may open themselves is still named in full',
+    ownBooked && ownBooked.title === 'SEC9 task for the member' && ownBooked.id === s9MemTask, JSON.stringify(r.data).slice(0, 200));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'admin',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const adminClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  const titles = adminClashes.filter((c) => c.kind === 'booked').map((c) => c.title);
+  ok('the chair checking their own day sees every booking by name',
+    ['SEC9 private meeting', 'SEC9 private event', 'SEC9 secret president task'].every((x) => titles.includes(x)),
+    titles.join(' | '));
+  ok('...and their own reason', adminClashes.find((c) => c.kind === 'away')?.reason === 'SEC9 ลาป่วย');
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'editor',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const edClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  ok('an editor sees the task (editors see the whole fair) but not the private meeting',
+    edClashes.some((c) => c.kind === 'booked' && c.id === s9Task) &&
+    !edClashes.some((c) => c.kind === 'booked' && c.id === s9Mtg) &&
+    edClashes.some((c) => c.kind === 'busy'), JSON.stringify(edClashes).slice(0, 200));
+  ok('...nor the chair’s reason', edClashes.find((c) => c.kind === 'away')?.reason === '');
+
+  // ---- the everything feed ----
+  await call(usersApi, '/api/users?do=calendar-token', { method: 'POST', as: 'sec9mem' });
+  const [{ calendar_token: memToken }] = await sql`SELECT calendar_token FROM users WHERE username = 'Sec9Mem_Con'`;
+  const s9Feed = async (token, scope) => (await (await calApi(makeRequest(`/api/calendar?token=${token}&scope=${scope}`))).text())
+    .replace(/\r\n /g, '');
+  let body9 = await s9Feed(memToken, 'all');
+  ok('a member’s everything feed no longer carries other ฝ่าย’s tasks',
+    body9.includes('BEGIN:VCALENDAR') && !body9.includes('SEC9 secret president task') && !body9.includes('SEC9 confidential'),
+    body9.slice(0, 120));
+  ok('...nor a meeting or event they are not on',
+    !body9.includes('SEC9 private meeting') && !body9.includes('SEC9 private event'));
+  ok('...while their own task is still there', body9.includes('SEC9 task for the member'));
+  body9 = await s9Feed(memToken, 'mine');
+  ok('the personal feed is unchanged: their own task is in it', body9.includes('SEC9 task for the member'));
+  body9 = await s9Feed(feedToken, 'all');
+  ok('an editor’s everything feed still has the whole fair', body9.includes('SEC9 secret president task'));
+
+  // A schedule-only assistant opening the chair's everything feed: the
+  // chair's own deadlines yes, the rest of the fair (which the chair sees) no.
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 other dept task', dueDate: D, department: farDept, assignees: ['Ploy_StaffCon'], notify: [] } });
+  const s9Other = r.data.task?.id;
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'admin',
+    body: { assistant: 'Sec9Mem_Con', scopes: { schedule: true, tasks: false, meetings: false, documents: false,
+      briefs: false, mail: false, viewAll: false, notify: false } } });
+  ok('(the member becomes the chair’s schedule assistant)', r.status === 200 || r.status === 201, JSON.stringify(r.data).slice(0, 120));
+  body9 = await s9Feed(memToken, 'all&for=Jade_Pres');
+  ok('an assistant opening the chair’s everything feed gets the chair’s own deadlines',
+    body9.includes('BEGIN:VCALENDAR') && body9.includes('SEC9 secret president task'), body9.slice(0, 160));
+  ok('...but not the rest of the fair the chair can see', !body9.includes('SEC9 other dept task'));
+  await sql`DELETE FROM user_assistants WHERE principal = 'Jade_Pres' AND assistant = 'Sec9Mem_Con'`;
+  await sql`DELETE FROM tasks WHERE id = ${s9Other}`;
+
+  // ---- .csv cells that would run as formulas ----
+  const cells = ['=HYPERLINK("http://e.example","x")', '+1', '-2', '@SUM(A1)', '\tx', 'plain', "'=already", "it's"];
+  const back = parseCsv(toCsv([cells]))[0];
+  ok('a cell that starts like a formula goes out as text, with a leading apostrophe',
+    back[0] === `'${cells[0]}` && back[1] === "'+1" && back[2] === "'-2" && back[3] === "'@SUM(A1)" && back[4] === "'\tx",
+    JSON.stringify(back));
+  ok('...an ordinary cell is left alone', back[5] === 'plain' && back[7] === "it's", JSON.stringify(back));
+  ok('...and reading it back takes exactly that apostrophe off',
+    JSON.stringify(back.map(unFormula)) === JSON.stringify(cells), JSON.stringify(back.map(unFormula)));
+
+  const trap = '=HYPERLINK("http://e.example/x","SEC9 click")';
+  const trapCsv = toCsv([['title', 'date', 'start', 'end', 'kind'], [trap, '2027-02-11', '09:00', '10:00', 'personal']]);
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'sec9mem', body: { csv: trapCsv } });
+  ok('importing a neutralised cell stores what was typed', r.status === 200 && r.data.added === 1, JSON.stringify(r.data));
+  const [stored] = await sql`SELECT title FROM appointments WHERE owner = 'Sec9Mem_Con' AND title LIKE '%SEC9 click%'`;
+  ok('...without the apostrophe', stored && stored.title === trap, stored && stored.title);
+  const exp9 = await calApi(makeRequest('/api/calendar?do=csv-export&from=2027-02-01&to=2027-02-28', { as: 'sec9mem' }));
+  const expText = await exp9.text();
+  const expRow = parseCsv(expText).find((row) => String(row[0]).includes('SEC9 click'));
+  ok('the export of that title starts with an apostrophe, not =', expRow && expRow[0] === `'${trap}`, JSON.stringify(expRow));
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'sec9mem', body: { csv: expText, dryRun: true } });
+  ok('...and re-importing the export finds it already there', r.data.exists >= 1 && r.data.added === 0, JSON.stringify(r.data).slice(0, 200));
+
+  // ---- a bare CR in a title must not start a line of its own ----
+  const ics = buildIcs([{ id: 'sec9x', title: 'a\rEND:VEVENT\rBEGIN:VEVENT\rSUMMARY:evil', description: 'b\r\nc\nd\u0007',
+    dueDate: '2027-02-12', dueTime: null, status: 'todo', assignees: [] }], 'SEC9', (u) => u, [],
+  [{ id: 'm9', title: 't', meetsOn: '2027-02-12', meetsAt: '10:00', endsAt: '11:00', people: [],
+     guests: [{ email: 'g@example.com', name: 'Evil:x;ROLE=CHAIR"' }] }]);
+  const icsLines = ics.replace(/\r\n /g, '').split(/\r\n|\r|\n/);
+  ok('a CR in a title cannot open a new VEVENT in somebody’s feed',
+    icsLines.filter((l) => l === 'BEGIN:VEVENT').length === 2 && !icsLines.includes('SUMMARY:evil'),
+    icsLines.filter((l) => /VEVENT|SUMMARY/.test(l)).join(' | '));
+  ok('...nor does any other control character survive', !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(ics));
+  ok('a guest’s name is a quoted parameter, so a colon or semicolon in it cannot add one',
+    icsLines.some((l) => l.startsWith('ATTENDEE;CN="Evil:x;ROLE=CHAIR";CUTYPE')), icsLines.filter((l) => l.startsWith('ATTENDEE')).join(' | '));
+
+  await sql`DELETE FROM tasks WHERE id IN (${s9Task}, ${s9MemTask})`;
+  await sql`DELETE FROM events WHERE id = ${s9Ev}`;
+  await sql`DELETE FROM meetings WHERE id = ${s9Mtg}`;
+  await sql`DELETE FROM user_blocks WHERE username = 'Jade_Pres' AND reason = 'SEC9 ลาป่วย'`;
+  await sql`DELETE FROM appointments WHERE owner = 'Sec9Mem_Con'`;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
