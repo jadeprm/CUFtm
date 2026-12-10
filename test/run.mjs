@@ -11743,9 +11743,17 @@ head('SEC-2. Document concurrency and archive integrity');
 
   // The same person bounced and revived it, so (SEC-1) the earlier approvals
   // were taken back: walk it to the secretary again before sending.
-  // The writer's own step was reset too, so the writer signs again first.
-  await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: arcId, withoutSignature: true } });
-  await sec2ToSecretary(arcId);
+  // The writer's own step was reset too: an admin cannot sign it for them
+  // (SEC-1), so the writer approves their own step when it comes round.
+  for (let guard = 0; guard < 8; guard++) {
+    const view = (await call(docsApi, `/api/documents?id=${arcId}`, { as: 'admin' })).data;
+    const step = (view.steps || []).find((st) => st.state === 'waiting');
+    if (!step || step.role === 'secretary') break;
+    const res = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: arcId } });
+    if (res.status !== 200) {
+      await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: arcId, withoutSignature: true } });
+    }
+  }
   const [sentFile] = await sql`SELECT sha256 FROM doc_files WHERE doc_id = ${arcId} AND kind = 'signed'`;
   r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
   const [arcSent] = await sql`SELECT drive_file_id, drive_sha256 FROM documents WHERE id = ${arcId}`;
