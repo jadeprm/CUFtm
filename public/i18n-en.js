@@ -2117,6 +2117,7 @@ Object.assign(window.STRINGS, {
     errNotYourDepartment: 'That task is not in your department.',
     errHomeNotGranted: 'Give them that department first.',
     errNoRecipients: 'Nobody is selected to receive this.',
+    errPushServiceNotAllowed: 'This browser uses a notification service the app does not recognise. Try Chrome, Safari, Firefox or Edge.',
     errBadDepartment: 'That is not a department I know.',
     noDatabase: 'No database connected yet.',
     soonTitle: 'Chula Fair · Task Tracker',

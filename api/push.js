@@ -2,7 +2,9 @@ import { sortRecipients } from '../lib/notifyprefs.js';
 import { getSql, json, noDatabase, hasDatabase, requestUrl, toBuffer } from '../lib/db.js';
 import { currentUser, canManageAccounts } from '../lib/auth.js';
 import { isDepartment, expandAccess } from '../lib/departments.js';
-import { publicKey, sendToUser, sendToMany, unreadCount, SUBJECT_IN_USE } from '../lib/push.js';
+import {
+  publicKey, sendToUser, sendToMany, unreadCount, isPushEndpoint, SUBJECT_IN_USE,
+} from '../lib/push.js';
 import { safeUrl } from '../lib/scope.js';
 import {
   REPEATS, MAX_IMAGE, MAX_LIVE, canManagePopups,
@@ -103,6 +105,14 @@ async function resolveAudience(sql, audience) {
   return rows.map((r) => r.username);
 }
 
+/** Whether a pop-up's audience takes in this person. Its dates are checked by the caller. */
+async function popupReaches(sql, row, username) {
+  let audience;
+  try { audience = JSON.parse(row.audience); } catch { audience = { kind: 'everyone' }; }
+  if ((audience?.kind || 'everyone') === 'everyone') return true;
+  return (await resolveAudience(sql, audience)).includes(username);
+}
+
 /** A human-readable note of who it went to, kept with the announcement. */
 function describeAudience(audience, count) {
   const kind = audience?.kind || 'everyone';
@@ -152,6 +162,9 @@ async function handler(request) {
     const auth = clean(sub.keys?.auth, 100);
 
     if (!endpoint || !p256dh || !auth) return json({ error: 'BAD_SUBSCRIPTION' }, 400);
+    // The server will POST to this address later, so it has to be a real
+    // push service and not, say, something on the server's own network.
+    if (!isPushEndpoint(endpoint)) return json({ error: 'PUSH_SERVICE_NOT_ALLOWED' }, 400);
 
     // The browser may have rotated the endpoint; drop the one it replaces so
     // the same phone does not end up counted twice and pushed to twice.
@@ -356,11 +369,7 @@ async function handler(request) {
      */
     const mine = [];
     for (const row of live) {
-      let audience;
-      try { audience = JSON.parse(row.audience); } catch { audience = { kind: 'everyone' }; }
-      if ((audience?.kind || 'everyone') === 'everyone') { mine.push(row); continue; }
-      const names = await resolveAudience(sql, audience);
-      if (names.includes(me.username)) mine.push(row);
+      if (await popupReaches(sql, row, me.username)) mine.push(row);
     }
     if (!mine.length) return json({ popup: null });
 
@@ -375,11 +384,27 @@ async function handler(request) {
     return json({ popup: pick ? shapePopup(pick) : null });
   }
 
-  /** The poster. Signed-in only, and never cached by anything in between. */
+  /**
+   * The poster. Signed-in only, and never cached by anything in between.
+   *
+   * Only for somebody the pop-up is for, while it is up — the same test as
+   * `popup` above — so a notice meant for one ฝ่าย, or one not yet live, cannot
+   * be read by guessing its id. The people who manage pop-ups see every one,
+   * since the editor shows the picture. A refusal looks exactly like "no
+   * picture", so it says nothing about whether the pop-up exists.
+   */
   if (request.method === 'GET' && action === 'popup-image') {
     const [row] = await sql`
-      SELECT image, image_mime FROM popups WHERE id = ${clean(url.searchParams.get('id'), 64)}`;
+      SELECT image, image_mime, audience, created_by,
+             (active = true
+              AND (starts_at IS NULL OR starts_at <= now())
+              AND (ends_at IS NULL OR ends_at > now())) AS live
+        FROM popups WHERE id = ${clean(url.searchParams.get('id'), 64)}`;
     if (!row || !row.image_mime) return json({ error: 'NO_IMAGE' }, 404);
+    const mayManage = canManagePopups(me) || row.created_by === me.username;
+    if (!mayManage && !(row.live && await popupReaches(sql, row, me.username))) {
+      return json({ error: 'NO_IMAGE' }, 404);
+    }
     const bytes = toBuffer(row.image);
     return new Response(bytes, {
       headers: {

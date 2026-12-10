@@ -500,9 +500,12 @@ async function oneDocument(sql, me, id) {
     }),
     mayManageExt: canManageExternal(me, doc),
     mayEditExtEmail: canChangeExternalEmail(me, doc),
+    // The address an action came from (an outside signer's, most often) is
+    // for the people who run the letter, not for everyone who may read it.
     events: events.map((e) => ({
       id: e.id, at: e.at, kind: e.kind, username: e.username,
-      actor: e.actor || e.username || null, detail: e.detail, ip: e.ip || null,
+      actor: e.actor || e.username || null, detail: e.detail,
+      ip: canManageExternal(me, doc) ? (e.ip || null) : null,
     })),
     files: files.map((f) => ({
       kind: f.kind, size: f.byte_size, pages: f.pages, at: f.updated_at,
@@ -529,7 +532,7 @@ async function oneDocument(sql, me, id) {
 }
 
 /** ประวัติการลงนาม as a PDF of its own, built from the events as they stand. */
-async function auditTrailFile(sql, doc) {
+async function auditTrailFile(sql, doc, { showIp = false } = {}) {
   const files = await sql`SELECT kind, sha256 FROM doc_files WHERE doc_id = ${doc.id} AND kind IN ('original', 'signed')`;
   const evRows = await sql`SELECT * FROM doc_events WHERE doc_id = ${doc.id} ORDER BY at`;
   const actorUsers = [...new Set(evRows.map((e) => e.username).filter(Boolean))];
@@ -549,7 +552,8 @@ async function auditTrailFile(sql, doc) {
       actor: e.actor || e.username || null,
       actorLabel: e.username ? (nameMap.get(e.username) || e.username) : (e.actor || 'ระบบ'),
       detail: e.detail || '',
-      ip: e.ip || '',
+      // Addresses only for those who run the letter, as in its history.
+      ip: showIp ? (e.ip || '') : '',
     })),
   });
 }
@@ -567,7 +571,7 @@ async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
   }
 
   if (kind === 'audit') {
-    const pdf = await auditTrailFile(sql, doc);
+    const pdf = await auditTrailFile(sql, doc, { showIp: canManageExternal(me, doc) });
     const number = String(doc.doc_number || '').replace(/[\\/:*?"<>|]/g, '-').trim();
     const name = `ประวัติการลงนาม ${number ? `${number} ` : ''}${doc.title || 'document'}.pdf`;
     return new Response(pdf, {
