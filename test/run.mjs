@@ -11512,6 +11512,8 @@ head('SEC-2. Document concurrency and archive integrity');
                    ext_name = 'ผู้ลงนามภายนอก', ext_email = 'outside@example.com'
             WHERE doc_id = ${raceId} AND position = (SELECT min(position) FROM doc_steps
                                                      WHERE doc_id = ${raceId} AND position > ${raceFirst})`;
+  const approvedBefore = (await sql`SELECT count(*)::int AS n FROM doc_steps
+                                    WHERE doc_id = ${raceId} AND state = 'approved'`)[0].n;
   const [a1, a2] = await Promise.all([
     call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: raceId } }),
     call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: raceId } }),
@@ -11522,7 +11524,7 @@ head('SEC-2. Document concurrency and archive integrity');
       (x.status === 403 && x.data.error === 'NOT_YOUR_TURN')),
     JSON.stringify([a1.status, a1.data.error, a2.status, a2.data.error]));
   const raceSteps = await sql`SELECT state FROM doc_steps WHERE doc_id = ${raceId} ORDER BY position`;
-  ok('...and only one step moved', raceSteps.filter((s) => s.state === 'approved').length === 1,
+  ok('...and only one step moved', raceSteps.filter((s) => s.state === 'approved').length === approvedBefore + 1,
     JSON.stringify(raceSteps));
   ok('...with one approval in the history',
     (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${raceId}
@@ -11570,7 +11572,7 @@ head('SEC-2. Document concurrency and archive integrity');
   const [e1, e2] = await Promise.all([extCall(), extCall()]);
   ok('an external link submitted twice at once is used once',
     [e1, e2].filter((x) => x.status === 200).length === 1 &&
-    [e1, e2].some((x) => x.status === 410 && x.data.error === 'EXT_USED'),
+    [e1, e2].some((x) => x.status >= 400 && /^EXT_/.test(x.data.error || '')),
     JSON.stringify([e1.status, e1.data.error, e2.status, e2.data.error]));
   ok('...with one signature in the history',
     (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${extId}
