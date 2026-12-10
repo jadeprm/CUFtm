@@ -14,7 +14,7 @@ import {
   canPrecheckDocument, progressOf, progressFraction, signsPdf, isSecretary, ROLE_TH,
   isHeadSecretary, canManageSecretaries, canDeleteDocument, pickSecretary,
   canSend, canBounce, isSendingRole, APPROVAL_ROLES, candidatesFor,
-  canMoveMark, canRevive,
+  canMoveMark, canRevive, isSomeoneElsesStep,
 } from '../lib/approval.js';
 import {
   actsForOrSelf, assistingPrincipals, canAssistPrincipal, notifyAssistantsOf,
@@ -594,14 +594,37 @@ async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
  * instead of a pink rectangle that tells them nothing. A box the wrong size
  * is only discovered on the finished letter otherwise.
  *
- * Any signed-in member may fetch any active member's, because that is already
- * the position: anyone may write a letter naming anyone as a signer, and the
- * signature appears on the finished PDF that is then circulated. It is never
- * served to someone who is not signed in, never cached, and the drawing
- * itself is only ever worth as much as a signature on a photocopy.
+ * Not every member's to every member, though: a clean, full-resolution copy
+ * of somebody's handwriting is worth more than the stamped one on a letter.
+ * Served to its owner, the admins, whoever the owner has authorised to sign
+ * for them, and people who share a letter still in progress with them — the
+ * writer, others in the chain, and the secretariat, who place and check the
+ * boxes. Anyone else gets the same answer as for a signature that does not
+ * exist, so the endpoint cannot be used to learn who has saved one. Never
+ * served to someone who is not signed in, and never cached.
  */
+async function maySeeSignature(sql, me, who) {
+  if (who === me.username) return true;
+  if (me.access === 'admin' || me.access === 'coadmin') return true;
+  const [lent] = await sql`
+    SELECT 1 FROM signature_delegates WHERE owner = ${who} AND delegate = ${me.username} LIMIT 1`;
+  if (lent) return true;
+  const secretary = isSecretary(me);
+  const [shared] = await sql`
+    SELECT 1 FROM doc_steps s JOIN documents d ON d.id = s.doc_id
+     WHERE s.username = ${who}
+       AND d.stage NOT IN ('sent', 'done')
+       AND (${secretary}
+            OR d.created_by = ${me.username}
+            OR d.on_behalf_of = ${me.username}
+            OR EXISTS (SELECT 1 FROM doc_steps m WHERE m.doc_id = d.id AND m.username = ${me.username}))
+     LIMIT 1`;
+  return Boolean(shared);
+}
+
 async function signatureImage(sql, me, username) {
   const who = clean(username, 64) || me.username;
+  if (!(await maySeeSignature(sql, me, who))) return json({ error: 'NO_SIGNATURE' }, 404);
   const [row] = await sql`
     SELECT sg.png, sg.width, sg.height FROM signatures sg
     JOIN users u ON u.username = sg.username AND u.active = true AND u.suspended = false
@@ -857,6 +880,19 @@ async function createDocument(sql, me, body, request = null) {
   }
   const bad = internalSteps.filter((s) => !known.has(s.username));
   if (bad.length) return json({ error: 'UNKNOWN_APPROVER', who: bad.map((s) => s.username) }, 400);
+
+  /**
+   * The one role the roster decides outright: the author is whoever wrote it
+   * (see candidatesFor) — the uploader, or the principal an assistant is
+   * drafting for. Every other role is the uploader's choice, because the
+   * roster cannot always tell who heads what; that choice is safe since only
+   * the person a step names (or their delegate) can act on it — see canAct.
+   */
+  const authorsAllowed = onBehalfOf ? [me.username, onBehalfOf] : [me.username];
+  const wrongAuthor = steps.filter((s) => s.role === 'author' && !authorsAllowed.includes(s.username));
+  if (wrongAuthor.length) {
+    return json({ error: 'AUTHOR_MUST_BE_YOU', who: wrongAuthor.map((s) => s.username) }, 400);
+  }
 
   /**
    * The person named as เลขานุการ has to be one.
@@ -1295,7 +1331,17 @@ async function approve(sql, me, body, request = null) {
   const { doc, steps } = found;
 
   const delegatedOwners = await delegatesOf(sql, me.username);
-  if (!canAct(me, doc, steps, delegatedOwners)) return json({ error: 'NOT_YOUR_TURN' }, 403);
+  if (!canAct(me, doc, steps, delegatedOwners)) {
+    /**
+     * Named in this chain, but the step waiting is somebody else's and they
+     * have not authorised you — pressing would put THEIR signature on the
+     * letter. Said plainly, with whose step it is, rather than "not your turn".
+     */
+    if (isSomeoneElsesStep(me, doc, steps, delegatedOwners)) {
+      return json({ error: 'NOT_YOUR_STEP', who: pendingStep(steps)?.username || null }, 403);
+    }
+    return json({ error: 'NOT_YOUR_TURN' }, 403);
+  }
   const step = pendingStep(steps);
   const standingIn = step.username !== me.username;
 
@@ -1663,11 +1709,31 @@ async function revive(sql, me, body) {
    * has not been answered about the file that is now there.
    */
   const bounced = steps.filter((s) => s.state === 'rejected');
+  /**
+   * Keeping the earlier signatures rests on one thing: the person who said no
+   * is somebody else, and they look at the correction before it goes on. That
+   * holds when the step's own person (or an outside signer) sent it back. It
+   * does not when the writer — or whoever is reviving it — sent it back
+   * themselves, for example from their own sending step after every signature
+   * was in: they would be swapping the content under signatures nobody
+   * re-read. Then the approvals are taken back as with ?do=replace.
+   */
+  const uploaders = [doc.created_by, doc.on_behalf_of, me.username].filter(Boolean);
+  const reviewedElsewhere = bounced.length > 0 && bounced.every((s) =>
+    s.role === 'external' ||
+    (s.username && !uploaders.includes(s.username) && (!s.acted_by || s.acted_by === s.username)));
+  const reset = reviewedElsewhere
+    ? []
+    : await resetApprovalsAfterSwap(sql, steps.filter((s) => s.state !== 'rejected'), me.username);
   if (bounced.length) {
     await sql`
       UPDATE doc_steps SET state = 'waiting', acted_at = NULL, acted_by = NULL,
                            signed_by = NULL, comment = ''
       WHERE id = ANY(${bounced.map((s) => s.id)})`;
+  }
+  if (reset.length) {
+    await note(sql, doc.id, 'replaced', me.username,
+      `การอนุมัติเดิมถูกยกเลิก ต้องอนุมัติไฟล์ใหม่อีกครั้ง: ${reset.map((s) => s.username || s.ext_name || s.ext_email).filter(Boolean).join(', ')}`);
   }
 
   const after = await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`;
@@ -1715,6 +1781,7 @@ async function revive(sql, me, body) {
       ...nextAssistants,
       ...oboAssistants,
       ...restored,
+      ...reset.map((s) => s.username).filter(Boolean),
       ...watchers,
     ],
     actor: next && next.role !== 'external' ? next.username : null,
@@ -1729,6 +1796,7 @@ async function revive(sql, me, body) {
     ok: true, pages, stage,
     signaturesRestored: stamped.placed.length,
     couldNotPlace: stamped.skipped,
+    approvalsReset: reset.map((s) => s.username || s.ext_email || null),
     waitingOn: next ? next.username : null,
   });
 }
@@ -1921,13 +1989,42 @@ async function reject(sql, me, body, request = null) {
 }
 
 /**
- * A corrected file, put in place without restarting the chain.
+ * Approvals given on a file that has since been swapped, taken back.
  *
- * This is the alternative to rejecting: a head who spots a typo fixes it and
- * the document carries on from where it was, rather than the uploader redoing
- * every step. Signatures already given are re-stamped onto the new file, and
- * anyone who has already signed is told, because they signed something that
- * has since changed.
+ * A signature is agreement to the words on the page it was given for. When the
+ * page changes, re-stamping that signature onto the new content would have it
+ * say yes to something its owner never read — so every approval except the
+ * one belonging to whoever is putting the new file in goes back to waiting,
+ * its stamp comes off at the next rebuild, and the chain picks up again from
+ * the earliest of them. Returns the steps that were reset.
+ */
+async function resetApprovalsAfterSwap(sql, steps, keepUsername) {
+  const toReset = (steps || []).filter((s) =>
+    s.state === 'approved' && !(keepUsername && s.username === keepUsername));
+  if (!toReset.length) return [];
+  /**
+   * `signs` goes back to whether the step has a box at all: approve() turns
+   * it off for an "approve without signing", and that choice was about the
+   * old file, not this one.
+   */
+  await sql`
+    UPDATE doc_steps SET state = 'waiting', acted_at = NULL, acted_by = NULL,
+           signed_by = NULL, comment = '', ext_sig_png = NULL, token_hash = NULL,
+           signs = (x IS NOT NULL OR EXISTS (SELECT 1 FROM doc_boxes b WHERE b.step_id = doc_steps.id))
+     WHERE id = ANY(${toReset.map((s) => s.id)})`;
+  return toReset;
+}
+
+/**
+ * A corrected file, put in place without restarting the whole chain.
+ *
+ * This is the alternative to rejecting: a head who spots a typo fixes it
+ * rather than bouncing the letter back to the uploader. But nobody else's
+ * signature is carried over onto the new content — anyone who had already
+ * approved is put back to waiting and told, because what they approved is no
+ * longer what is on the page (see resetApprovalsAfterSwap). Only the person
+ * replacing keeps their own approval: putting the file in is their agreement
+ * to it.
  */
 async function replaceFile(sql, me, body, request = null) {
   const found = await loadFor(sql, clean(body.id, 64));
@@ -1950,7 +2047,12 @@ async function replaceFile(sql, me, body, request = null) {
       SET bytes = EXCLUDED.bytes, byte_size = EXCLUDED.byte_size,
           pages = EXCLUDED.pages, sha256 = EXCLUDED.sha256, updated_at = now()`;
 
-  const waiting = pendingStep(steps);
+  const reset = await resetApprovalsAfterSwap(sql, steps, me.username);
+  const after = reset.length
+    ? await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`
+    : steps;
+
+  const waiting = pendingStep(after);
   const standingIn = Boolean(
     waiting && waiting.username && waiting.username !== me.username &&
     canAssistPrincipal(me, waiting.username, 'documents'),
@@ -1959,13 +2061,29 @@ async function replaceFile(sql, me, body, request = null) {
     await sql`UPDATE doc_steps SET acted_by = ${me.username} WHERE id = ${waiting.id}`;
   }
 
-  const stamped = await rebuildSigned(sql, doc.id, steps);
+  const stamped = await rebuildSigned(sql, doc.id, after);
   await sql`UPDATE documents SET updated_at = now() WHERE id = ${doc.id}`;
+  const resetNames = reset.map((s) => s.username || s.ext_name || s.ext_email).filter(Boolean);
   await note(sql, doc.id, 'replaced', me.username,
-    [clean(body.comment, 1000), standingIn ? `ดำเนินการแทน ${waiting.username}` : ''].filter(Boolean).join(' · '),
+    [
+      clean(body.comment, 1000),
+      standingIn ? `ดำเนินการแทน ${waiting.username}` : '',
+      resetNames.length ? `การอนุมัติเดิมถูกยกเลิก ต้องอนุมัติไฟล์ใหม่อีกครั้ง: ${resetNames.join(', ')}` : '',
+    ].filter(Boolean).join(' · '),
     { request });
+  if (reset.length && waiting) {
+    await note(sql, doc.id, 'sent_to_step', null,
+      `${ROLE_TH[waiting.role] || waiting.role}: ${waiting.role === 'external' ? (waiting.ext_name || waiting.ext_email) : (waiting.username || '')}`,
+      { actor: 'system' });
+  }
 
-  const alreadySigned = steps.filter((s) => s.state === 'approved').map((s) => s.username);
+  // An outside signer whose turn it is again needs a fresh link to the new file.
+  if (reset.length && waiting && waiting.role === 'external') {
+    const [uploader] = await sql`SELECT * FROM users WHERE username = ${doc.created_by}`;
+    await issueExternalInvite(sql, doc, waiting, uploader || me);
+  }
+
+  const resetUsers = reset.map((s) => s.username).filter(Boolean);
   const watchers = await secretaries(sql);
   const waitingAssistants = waiting?.username
     ? await notifyAssistantsOf(sql, waiting.username, 'documents')
@@ -1974,7 +2092,7 @@ async function replaceFile(sql, me, body, request = null) {
     usernames: [
       doc.created_by,
       doc.on_behalf_of,
-      ...alreadySigned,
+      ...resetUsers,
       waiting?.username,
       ...waitingAssistants,
       ...watchers,
@@ -1984,10 +2102,14 @@ async function replaceFile(sql, me, body, request = null) {
     priority: doc.priority,
     title: `เอกสารถูกแก้ไข: ${doc.title}`,
     body: `${me.display_name || me.username} อัปโหลดไฟล์ใหม่แทน` +
-      (alreadySigned.length ? ' · ลายเซ็นเดิมถูกประทับลงไฟล์ใหม่แล้ว' : ''),
+      (resetUsers.length ? ' · การอนุมัติเดิมถูกยกเลิก กรุณาตรวจและอนุมัติไฟล์ใหม่อีกครั้ง' : ''),
   });
 
-  return json({ ok: true, pages, restamped: stamped.placed.length, alreadySigned });
+  return json({
+    ok: true, pages, restamped: stamped.placed.length,
+    reset: reset.map((s) => s.username || s.ext_email || null),
+    waitingOn: waiting ? (waiting.username || waiting.ext_email || null) : null,
+  });
 }
 
 /**

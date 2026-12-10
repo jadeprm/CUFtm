@@ -446,7 +446,13 @@
     return SIG_URLS[username];
   }
   function signatureImg(username, cls) {
-    return h('img', { class: cls || 'sig-real', src: signatureUrl(username), alt: '' });
+    // Somebody else's handwriting is only served to people who share a letter
+    // in progress with them (see signatureImage in api/documents.js); while a
+    // new letter is being set up the box shows their name without it.
+    return h('img', {
+      class: cls || 'sig-real', src: signatureUrl(username), alt: '',
+      onerror: function (e) { if (e.target.parentNode) e.target.parentNode.removeChild(e.target); },
+    });
   }
 
   /**

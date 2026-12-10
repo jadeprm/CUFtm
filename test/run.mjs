@@ -2834,7 +2834,7 @@ r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admi
 ok('เลขานุการ (an admin standing in) checks it, and the letter moves on', r.status === 200, JSON.stringify(r.data).slice(0, 110));
 
 r = await call(docsApi, `/api/documents?id=${docId}`, { as: 'content' });
-ok('...now it is with the signers, and the writer is back in its chain', r.data.myTurn === true);
+ok('...now it is with the signers, and the writer is NOT handed the director\u2019s step (SEC-1)', r.data.myTurn === false);
 
 // Somebody with no part in this letter still has none.
 r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: docId } });
@@ -7218,9 +7218,10 @@ const waitingOn = standState.data.progress.find((p) => p.state === 'waiting' && 
 ok('...waiting on somebody', Boolean(waitingOn), JSON.stringify(waitingOn || {}));
 
 /**
- * Somebody who is in this chain but whose step it is not. They may press,
- * and what goes on the page is THEIR signature — the letter should show who
- * actually approved it.
+ * Somebody who is in this chain but whose step it is not. Until SEC-1 they
+ * could press, and the step OWNER's signature went on — which, with a chain
+ * the uploader writes, let anybody stamp anybody's signature. Now they need
+ * the owner's authorisation given in advance (?do=delegates).
  */
 const WHO = {
   Jade_Pres: 'admin', Kaew_VP: 'coadmin', Kungking_HeadCon: 'content',
@@ -7234,6 +7235,16 @@ const standBy = WHO[standName];
 ok('...with somebody else from the same chain to hand',
   Boolean(standBy), `${standName || '-'} for ${waitingOn.username}`);
 await call(docsApi, '/api/documents?do=signature', { method: 'POST', as: standBy, body: { png: sigPng } });
+
+r = await call(docsApi, '/api/documents?do=approve', {
+  method: 'POST', as: standBy, body: { id: standId },
+});
+ok('being in the chain is not enough to press somebody else’s step',
+  r.status === 403 && r.data.error === 'NOT_YOUR_STEP' && r.data.who === waitingOn.username,
+  JSON.stringify(r.data));
+await call(docsApi, '/api/documents?do=delegates', {
+  method: 'POST', as: WHO[waitingOn.username], body: { delegates: [standName] },
+});
 
 /**
  * The signature that goes on is the NAMED person's, so they have to have one
@@ -7254,8 +7265,11 @@ await call(docsApi, '/api/documents?do=signature', {
 r = await call(docsApi, '/api/documents?do=approve', {
   method: 'POST', as: standBy, body: { id: standId, comment: 'กดแทนเพราะเจ้าตัวติดสอบ' },
 });
-ok('somebody else in the chain can approve the step',
+ok('somebody the owner authorised can approve the step',
   r.status === 200, JSON.stringify(r.data).slice(0, 80));
+await call(docsApi, '/api/documents?do=delegates', {
+  method: 'POST', as: WHO[waitingOn.username], body: { delegates: [] },
+});
 
 const afterStand = await call(docsApi, `/api/documents?id=${standId}`, { as: 'admin' });
 // The step that was stood in ON, not the earlier เลขานุการ check which an
@@ -11456,6 +11470,110 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: savedPairs } });
   await sql`DELETE FROM meetings WHERE id IN (${ordId}, ${pastId})`;
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
+}
+
+head('SEC-1. Signing chain: nobody can put somebody else’s signature on a letter');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('sec1pass1234');
+  for (const u of ['Sec1_Mem', 'Sec1_Out']) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, full_name, access, department, active, password_hash, password_salt, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${u + ' ทดสอบ'}, 'inner', 'content', true, ${pwHash}, ${pwSalt}, now())
+      ON CONFLICT (username) DO UPDATE SET department = EXCLUDED.department, access = EXCLUDED.access,
+        full_name = EXCLUDED.full_name, active = true, suspended = false,
+        password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt, email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'sec1pass1234' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+  for (const as of ['Sec1_Mem', 'admin', 'coadmin']) {
+    await call(docsApi, '/api/documents?do=signature', { method: 'POST', as, body: { png: sigPng } });
+  }
+  const box = { page: 1, x: 0.6, y: 0.75, w: 0.25, h: 0.07 };
+  const create = async (title, steps) => call(docsApi, '/api/documents?do=create', {
+    method: 'POST', as: 'Sec1_Mem',
+    body: { title, recipient: 'ทดสอบ', pdf: await makePdf(1), department: 'content', sendMode: 'self', steps },
+  });
+  const stepsOf = (id) => sql`SELECT username, role, state, acted_by, signed_by FROM doc_steps WHERE doc_id = ${id} ORDER BY position`;
+
+  // ---- (a) the forged approval ---------------------------------------------
+  r = await create('SEC1 ลายเซ็นประธานโดยไม่รู้ตัว', [
+    { role: 'director', username: 'Jade_Pres', mark: box },
+    { role: 'sender', username: 'Sec1_Mem' },
+  ]);
+  const forgeId = r.data.id;
+  ok('a member may still name the director in their own chain', r.status === 201, JSON.stringify(r.data).slice(0, 90));
+  r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'Sec1_Mem', body: { id: forgeId } });
+  ok('...but pressing approve on the director’s step is refused',
+    r.status === 403 && r.data.error === 'NOT_YOUR_STEP' && r.data.who === 'Jade_Pres', JSON.stringify(r.data));
+  let st = await stepsOf(forgeId);
+  ok('...and nothing was approved or signed', st[0].state === 'waiting' && !st[0].signed_by, JSON.stringify(st[0]));
+  r = await call(docsApi, `/api/documents?id=${forgeId}`, { as: 'Sec1_Mem' });
+  ok('...nor is it shown to them as their turn', r.data.myTurn === false, String(r.data.myTurn));
+  r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: forgeId } });
+  ok('the director approves their own step', r.status === 200, JSON.stringify(r.data).slice(0, 90));
+  st = await stepsOf(forgeId);
+  ok('...signed as themselves, pressed by themselves',
+    st[0].state === 'approved' && st[0].signed_by === 'Jade_Pres' && !st[0].acted_by, JSON.stringify(st[0]));
+
+  r = await create('SEC1 ผู้เขียนเป็นคนอื่น', [
+    { role: 'author', username: 'Jade_Pres', mark: box },
+    { role: 'sender', username: 'Sec1_Mem' },
+  ]);
+  ok('the author step must be the uploader, so it cannot be used to sign as someone else',
+    r.status === 400 && r.data.error === 'AUTHOR_MUST_BE_YOU', JSON.stringify(r.data));
+
+  // ---- (c) whose signature image may be fetched ------------------------------
+  const sigStatus = async (as, user) =>
+    (await docsApi(makeRequest(`/api/documents?do=sigimg&user=${user}`, { as }))).status;
+  ok('an unrelated member cannot fetch the director’s signature',
+    (await sigStatus('Sec1_Out', 'Jade_Pres')) === 404);
+  ok('...nor a colleague’s', (await sigStatus('Sec1_Out', 'Sec1_Mem')) === 404);
+  ok('the owner can fetch their own', (await sigStatus('Sec1_Mem', 'Sec1_Mem')) === 200);
+  ok('an admin can fetch anybody’s', (await sigStatus('admin', 'Sec1_Mem')) === 200);
+
+  // ---- (b) replacing the file after somebody has signed ---------------------
+  r = await create('SEC1 เปลี่ยนไฟล์หลังเซ็น', [
+    { role: 'author', username: 'Sec1_Mem', mark: box },
+    { role: 'director', username: 'Jade_Pres', mark: { ...box, y: 0.6 } },
+    { role: 'director', username: 'Kaew_VP', mark: { ...box, y: 0.45 } },
+    { role: 'sender', username: 'Sec1_Mem' },
+  ]);
+  const swapId = r.data.id;
+  ok('a letter with two signers after the writer', r.status === 201, JSON.stringify(r.data).slice(0, 90));
+  ok('a person sharing a letter in progress can see a signer’s signature (the box preview)',
+    (await sigStatus('Sec1_Mem', 'Jade_Pres')) === 200);
+  r = await call(docsApi, '/api/documents?do=replace', { method: 'POST', as: 'Sec1_Mem', body: { id: swapId, pdf: await makePdf(1) } });
+  ok('the writer may replace while nobody else has signed', r.status === 200 && r.data.reset.length === 0, JSON.stringify(r.data));
+  r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: swapId } });
+  ok('(the director signs)', r.status === 200, JSON.stringify(r.data).slice(0, 90));
+  await sql`DELETE FROM notifications WHERE username = 'Jade_Pres' AND task_id = ${swapId}`;
+  r = await call(docsApi, '/api/documents?do=replace', { method: 'POST', as: 'Sec1_Mem', body: { id: swapId, pdf: await makePdf(1) } });
+  ok('a replacement after a signature is accepted, but takes that signature back',
+    r.status === 200 && r.data.reset.includes('Jade_Pres') && r.data.waitingOn === 'Jade_Pres', JSON.stringify(r.data));
+  st = await stepsOf(swapId);
+  ok('...the director’s step is waiting again with no signature',
+    st[1].state === 'waiting' && !st[1].signed_by, JSON.stringify(st[1]));
+  ok('...the writer’s own signature stays', st[0].state === 'approved', JSON.stringify(st[0]));
+  ok('...and the director is told',
+    (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'Jade_Pres' AND task_id = ${swapId}`)[0].n >= 1);
+
+  // ---- revive: sending it back to yourself is not a way round that ------------
+  r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: swapId } });
+  r = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'coadmin', body: { id: swapId } });
+  ok('(both directors sign; it is with the writer to send)', r.status === 200 && r.data.stage === 'secretary', JSON.stringify(r.data).slice(0, 90));
+  r = await call(docsApi, '/api/documents?do=reject', { method: 'POST', as: 'Sec1_Mem', body: { id: swapId, comment: 'ขอแก้เอง' } });
+  ok('(the writer sends their own letter back)', r.status === 200, JSON.stringify(r.data).slice(0, 90));
+  r = await call(docsApi, '/api/documents?do=revive', { method: 'POST', as: 'Sec1_Mem', body: { id: swapId, pdf: await makePdf(1) } });
+  ok('reviving it with a new file does not carry the directors’ signatures over',
+    r.status === 200 && r.data.approvalsReset.includes('Jade_Pres') && r.data.approvalsReset.includes('Kaew_VP'),
+    JSON.stringify(r.data));
+  st = await stepsOf(swapId);
+  ok('...both are waiting again', st[1].state === 'waiting' && st[2].state === 'waiting', JSON.stringify(st));
+
+  await sql`DELETE FROM documents WHERE id IN (${forgeId}, ${swapId})`;
+  await sql`DELETE FROM users WHERE username IN ('Sec1_Mem', 'Sec1_Out')`;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
