@@ -868,8 +868,8 @@
       $('auth-sub').textContent = authState.username;
       var av = $('auth-avatar');
       clear(av);
-      if (known.avatar) av.appendChild(h('img', { src: known.avatar, alt: '' }));
-      else av.textContent = initials(known.displayName || authState.username);
+      // Initials only: the photo is not given out before sign-in.
+      av.textContent = initials(known.displayName || authState.username);
       $('auth-help').textContent = setup
         ? (known.claimPending ? t('claimPendingHelp') : known.resetAuthorised ? t('resetHelp') : t('claimHelp'))
         : '';
@@ -12850,10 +12850,14 @@
     /** The invitation, to the address on file or a corrected one. */
     function openSendInvite(u) {
       var mail = h('input', { type: 'email', maxlength: '200', value: u.email || '', placeholder: 'name@example.com' });
+      // A proved address is the only one the server will send to.
+      if (u.emailVerified) mail.readOnly = true;
       var v = formModal(t('inviteSend'), [
         h('p', { class: 'hint', text: t('inviteSendIntro').replace('%s', u.displayName || u.username) }),
         fieldOf(t('regEmail'), mail),
       ], [h('button', { class: 'btn primary', text: t('inviteSend'), onclick: function () {
+        // A proved address is the one it goes to; the server knows it.
+        if (u.emailVerified) { v.remove(); manage(u, { sendInvite: true }); return; }
         if (!mail.value.trim()) { mail.focus(); return; }
         v.remove();
         manage(u, { sendInvite: true, email: mail.value.trim() });
@@ -18493,6 +18497,8 @@
     };
     f.isHead.checked = Boolean(u.isHead);
     f.dept.value = u.department || '';
+    // A proved address is its owner's to change; the server refuses it here.
+    if (u.emailVerified) f.email.readOnly = true;
     function field(label, el, hint) {
       return h('div', { class: 'field' }, [h('label', { text: label }), el, hint ? h('small', { class: 'hint', text: hint }) : null]);
     }
@@ -18533,7 +18539,8 @@
         field(t('displayName'), f.displayName), field(t('regNickname'), f.nickname),
         field(t('fullName'), f.fullName), field(t('position'), f.position),
         field(t('regDepartment'), f.dept, t('editProfileDeptHint')),
-        u.email !== undefined ? field(t('regEmail'), f.email, t('editProfileEmailHint')) : null,
+        u.email !== undefined
+          ? field(t('regEmail'), f.email, t(u.emailVerified ? 'errEmailMustMatchVerified' : 'editProfileEmailHint')) : null,
         h('label', { class: 'check' }, [f.isHead, h('span', { text: ' ' + t('isHead') })]),
       ]),
       h('footer', {}, [

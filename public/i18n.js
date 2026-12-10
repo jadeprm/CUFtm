@@ -2013,6 +2013,10 @@ window.STRINGS = {
     errRegBusy: "มีคำขอค้างอยู่มากเกินไป ลองใหม่ภายหลัง",
     errNoSuchReg: "ไม่พบคำขอนี้ (อาจมีคนตัดสินไปแล้ว)",
     errNotApprover: "คุณไม่ใช่ผู้อนุมัติของคำขอนี้",
+    errOwnRequest: "คุณอนุมัติหรือปฏิเสธคำขอของตัวเองไม่ได้",
+    errClaimNeedsAdmin: "คำขอเปิดใช้บัญชี Admin หรือ Co-Admin ต้องให้ Admin เป็นผู้ตัดสิน",
+    errClaimNeedsManager: "คำขอเปิดใช้บัญชีระดับ Editor ต้องให้ Admin หรือ Co-Admin เป็นผู้ตัดสิน",
+    errEmailMustMatchVerified: "บัญชีนี้ยืนยันอีเมลแล้ว ส่งลิงก์หรือเปลี่ยนอีเมลได้เฉพาะอีเมลที่ยืนยันไว้ เจ้าของบัญชีต้องเปลี่ยนอีเมลเองจากหน้าบัญชีของตน",
     pageBroke: 'หน้านี้แสดงไม่สำเร็จ',
     pageBrokeWhy: 'ส่วนอื่นของแอปยังใช้ได้ — กดเมนูเพื่อไปหน้าอื่น หรือโหลดใหม่ และช่วยส่งข้อความด้านล่างนี้ไปที่หน้าแจ้งปัญหาด้วย',
     pageBrokeReload: 'โหลดใหม่',
@@ -2614,6 +2618,10 @@ window.ERROR_KEYS = {
   REGISTRATION_BUSY: 'errRegBusy',
   NO_SUCH_REGISTRATION: 'errNoSuchReg',
   NOT_AN_APPROVER: 'errNotApprover',
+  OWN_REQUEST: 'errOwnRequest',
+  CLAIM_NEEDS_ADMIN: 'errClaimNeedsAdmin',
+  CLAIM_NEEDS_MANAGER: 'errClaimNeedsManager',
+  EMAIL_MUST_MATCH_VERIFIED: 'errEmailMustMatchVerified',
 
   GOOGLE_NO_DRIVE: 'errGoogleNoDrive',
 
