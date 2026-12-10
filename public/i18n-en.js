@@ -2107,6 +2107,7 @@ Object.assign(window.STRINGS, {
     errNotASecretary: 'That person is not a secretary.',
     errAlreadyActedOn: 'Somebody has already approved it, so it cannot be withdrawn.',
     errAlreadySent: 'This document has already been sent.',
+    errAlreadyDone: 'Somebody has already dealt with this step. Reload to see where it is now.',
     errLastAdmin: 'There has to be at least one Admin left.',
     errBadAccess: 'That is not an access level I know.',
 

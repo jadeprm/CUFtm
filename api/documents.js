@@ -305,27 +305,79 @@ const shapeStep = (s) => ({
   hasToken: Boolean(s.token_hash),
 });
 
+/**
+ * How many letters the list holds: every letter this person is involved in,
+ * up to the first number, plus — for those who see the whole committee — the
+ * second number of the most recent ones.
+ */
+const LIST_LIMIT_INVOLVED = 1000;
+const LIST_LIMIT_RECENT = 200;
+
 async function listDocuments(sql, me, url = null) {
   const forTarget = clean(url?.searchParams?.get('for') || url?.searchParams?.get('principal'), 64);
   if (forTarget && !actsForOrSelf(me, forTarget, null)) {
     return json({ error: 'FORBIDDEN_ACT_AS' }, 403);
   }
 
-  const docs = forTarget
-    ? await sql`
-        SELECT * FROM documents
-        WHERE created_by = ${forTarget}
-           OR on_behalf_of = ${forTarget}
-           OR EXISTS (SELECT 1 FROM doc_steps ds WHERE ds.doc_id = documents.id AND ds.username = ${forTarget})
-        ORDER BY updated_at DESC LIMIT 200`
-    : await sql`SELECT * FROM documents ORDER BY updated_at DESC LIMIT 200`;
-  const steps = await sql`SELECT * FROM doc_steps ORDER BY doc_id, position`;
+  const delegatedOwners = await delegatesOf(sql, me.username);
+
+  /**
+   * Which documents to even look at, chosen in the database.
+   *
+   * This used to take the 200 most recently touched letters in the whole
+   * committee and only then ask whether this person may see each one, so a
+   * member whose letters were older than the committee's 200th most recent
+   * simply lost them from the list. Now the database is asked first for the
+   * letters this person has anything to do with — wrote, is written for, is a
+   * step of, pressed a step of, or is involved through somebody they assist or
+   * stand in for — and the exact visibility rules below still decide. The
+   * filter here is deliberately a little wider than those rules, never
+   * narrower. Secretaries and admins see the whole committee, so for them the
+   * most recent letters are added on top of their own.
+   */
+  const people = [...new Set([
+    me.username,
+    ...assistingPrincipals(me, 'documents'),
+    ...delegatedOwners,
+  ].filter(Boolean))];
+  const seesAll = isSecretary(me) || me.access === 'admin' || me.access === 'coadmin' ||
+    canManageSecretaries(me);
+
+  let docs;
+  if (forTarget) {
+    docs = await sql`
+      SELECT * FROM documents
+      WHERE created_by = ${forTarget}
+         OR on_behalf_of = ${forTarget}
+         OR EXISTS (SELECT 1 FROM doc_steps ds WHERE ds.doc_id = documents.id AND ds.username = ${forTarget})
+      ORDER BY updated_at DESC LIMIT ${LIST_LIMIT_INVOLVED}`;
+  } else {
+    const involved = await sql`
+      SELECT * FROM documents
+      WHERE created_by = ANY(${people})
+         OR on_behalf_of = ANY(${people})
+         OR EXISTS (SELECT 1 FROM doc_steps ds
+                    WHERE ds.doc_id = documents.id
+                      AND (ds.username = ANY(${people}) OR ds.acted_by = ${me.username}))
+      ORDER BY updated_at DESC LIMIT ${LIST_LIMIT_INVOLVED}`;
+    const recent = seesAll
+      ? await sql`SELECT * FROM documents ORDER BY updated_at DESC LIMIT ${LIST_LIMIT_RECENT}`
+      : [];
+    const seen = new Set();
+    docs = [...involved, ...recent]
+      .filter((d) => (seen.has(d.id) ? false : (seen.add(d.id), true)))
+      .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  }
+
+  // Only the steps of the letters being listed, not the whole table.
+  const steps = docs.length
+    ? await sql`SELECT * FROM doc_steps WHERE doc_id = ANY(${docs.map((d) => d.id)}) ORDER BY doc_id, position`
+    : [];
   const byDoc = new Map();
   for (const s of steps) {
     if (!byDoc.has(s.doc_id)) byDoc.set(s.doc_id, []);
     byDoc.get(s.doc_id).push(s);
   }
-  const delegatedOwners = await delegatesOf(sql, me.username);
 
   const visible = docs
     .filter((d) => {
@@ -1337,6 +1389,7 @@ async function approve(sql, me, body, request = null) {
 
   let signature = null;
   let stepInlinePng = null;
+  let storeDrawnSignature = null;
   if (willSign && signsPdf(step.role)) {
     const [row] = await sql`SELECT png FROM signatures WHERE username = ${signer}`;
     signature = toBuffer(row?.png);
@@ -1347,8 +1400,10 @@ async function approve(sql, me, body, request = null) {
       if (!looksLikePng(gotPng.buffer)) return json({ error: 'NOT_A_PNG' }, 400);
       signature = gotPng.buffer;
       if (body.saveSignature !== false) {
+        // Kept until the approval itself has gone through: a press that loses
+        // the race below leaves nothing of itself behind.
         const dim = pngSize(gotPng.buffer);
-        await sql`
+        storeDrawnSignature = () => sql`
           INSERT INTO signatures (username, png, width, height, updated_at)
           VALUES (${me.username}, ${gotPng.buffer}, ${dim.width || 0}, ${dim.height || 0}, now())
           ON CONFLICT (username) DO UPDATE
@@ -1362,13 +1417,26 @@ async function approve(sql, me, body, request = null) {
     if (!signature) return json({ error: 'NO_SIGNATURE', who: signer }, 400);
   }
 
-  await sql`
+  /**
+   * Only the press that actually moves the step from waiting wins.
+   *
+   * Two people in the chain pressing at the same moment both passed the
+   * checks above against the same snapshot; without the guard both would
+   * "approve", and everything after this — the number, the Drive copy, the
+   * next external signer's emailed link, the notices — would happen twice,
+   * the second invitation overwriting the first person's link.
+   */
+  const claimed = await sql`
     UPDATE doc_steps SET state = 'approved', acted_at = now(), signs = ${willSign},
       acted_by = ${standingIn ? me.username : null},
       signed_by = ${willSign ? signer : null},
       ext_sig_png = COALESCE(${stepInlinePng}, ext_sig_png),
       comment = ${clean(body.comment, 1000)}
-    WHERE id = ${step.id}`;
+    WHERE id = ${step.id} AND state = 'waiting'
+      AND EXISTS (SELECT 1 FROM documents WHERE id = ${doc.id} AND stage = 'approving')
+    RETURNING id`;
+  if (!claimed.length) return json({ error: 'ALREADY_DONE' }, 409);
+  if (storeDrawnSignature) await storeDrawnSignature();
 
   const after = await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`;
   const next = pendingStep(after);
@@ -1501,6 +1569,7 @@ async function issueNumber(sql, doc, status = REGISTER_STATUS.secretary) {
     title: doc.title,
     status,
     responsible: uploader?.full_name || principal?.full_name || uploader?.display_name || doc.created_by,
+    sql,
   });
 
   if (result.ok) {
@@ -1647,39 +1716,70 @@ async function revive(sql, me, body) {
   );
   if (highest > pages) return json({ error: 'MARK_OFF_PAGE', pages, needs: highest }, 400);
 
-  const origSha = sha256Buffer(got.buffer);
-  await sql`
-    INSERT INTO doc_files (doc_id, kind, bytes, byte_size, pages, sha256, updated_at)
-    VALUES (${doc.id}, 'original', ${got.buffer}, ${got.buffer.length}, ${pages}, ${origSha}, now())
-    ON CONFLICT (doc_id, kind) DO UPDATE
-      SET bytes = EXCLUDED.bytes, byte_size = EXCLUDED.byte_size,
-          pages = EXCLUDED.pages, sha256 = EXCLUDED.sha256, updated_at = now()`;
-
   /**
-   * The step that said no goes back to waiting, and nothing before it moves.
-   *
-   * Its reason stays in the letter's history — that is the record of what was
-   * wrong — but the step itself is clean again, because it is a question that
-   * has not been answered about the file that is now there.
+   * The letter is claimed first, by moving it off ตีกลับ to a holding stage
+   * only if it is still ตีกลับ — one statement, so two people reviving the
+   * same letter at once cannot both put a file in: the second is told it has
+   * already been done. Nobody can act on a letter in that stage (see canAct
+   * and canRevive), so the steps and the file can be put right underneath it,
+   * and if anything below fails the letter goes back to ตีกลับ to be tried
+   * again rather than being left half-revived.
    */
-  const bounced = steps.filter((s) => s.state === 'rejected');
-  if (bounced.length) {
+  const claimedDoc = await sql`
+    UPDATE documents SET stage = 'reviving', updated_at = now()
+    WHERE id = ${doc.id} AND stage = 'rejected'
+    RETURNING id`;
+  if (!claimedDoc.length) return json({ error: 'ALREADY_DONE' }, 409);
+
+  let after;
+  let stamped;
+  let next;
+  let stage;
+  try {
+    /**
+     * The step that said no goes back to waiting, and nothing before it moves.
+     *
+     * Its reason stays in the letter's history — that is the record of what
+     * was wrong — but the step itself is clean again, because it is a question
+     * that has not been answered about the file that is now there.
+     */
+    const bounced = steps.filter((s) => s.state === 'rejected');
+    if (bounced.length) {
+      await sql`
+        UPDATE doc_steps SET state = 'waiting', acted_at = NULL, acted_by = NULL,
+                             signed_by = NULL, comment = ''
+        WHERE id = ANY(${bounced.map((s) => s.id)}) AND state = 'rejected'`;
+    }
+
+    const origSha = sha256Buffer(got.buffer);
     await sql`
-      UPDATE doc_steps SET state = 'waiting', acted_at = NULL, acted_by = NULL,
-                           signed_by = NULL, comment = ''
-      WHERE id = ANY(${bounced.map((s) => s.id)})`;
+      INSERT INTO doc_files (doc_id, kind, bytes, byte_size, pages, sha256, updated_at)
+      VALUES (${doc.id}, 'original', ${got.buffer}, ${got.buffer.length}, ${pages}, ${origSha}, now())
+      ON CONFLICT (doc_id, kind) DO UPDATE
+        SET bytes = EXCLUDED.bytes, byte_size = EXCLUDED.byte_size,
+            pages = EXCLUDED.pages, sha256 = EXCLUDED.sha256, updated_at = now()`;
+
+    after = await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`;
+    // The signatures already given, put back on the new file from the record.
+    stamped = await rebuildSigned(sql, doc.id, after);
+
+    next = pendingStep(after);
+    stage = next ? (isSendingRole(next.role) ? 'secretary' : 'approving') : 'done';
+    /**
+     * Any Drive copy on record is of the letter as it was before it was sent
+     * back (a ตีกลับ from before reject started forgetting it). It is not this
+     * file, so it is forgotten and the corrected letter archived on its own.
+     */
+    await sql`
+      UPDATE documents SET stage = ${stage}, updated_at = now(),
+        finished_at = ${stage === 'done' ? new Date().toISOString() : null},
+        drive_file_id = NULL, drive_url = NULL, archived_at = NULL, drive_sha256 = NULL
+      WHERE id = ${doc.id} AND stage = 'reviving'`;
+  } catch (error) {
+    await sql`UPDATE documents SET stage = 'rejected' WHERE id = ${doc.id} AND stage = 'reviving'`
+      .catch(() => {});
+    throw error;
   }
-
-  const after = await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`;
-  // The signatures already given, put back on the new file from the record.
-  const stamped = await rebuildSigned(sql, doc.id, after);
-
-  const next = pendingStep(after);
-  const stage = next ? (isSendingRole(next.role) ? 'secretary' : 'approving') : 'done';
-  await sql`
-    UPDATE documents SET stage = ${stage}, updated_at = now(),
-      finished_at = ${stage === 'done' ? new Date().toISOString() : null}
-    WHERE id = ${doc.id}`;
 
   await note(sql, doc.id, 'revived', me.username, clean(body.comment, 1000));
 
@@ -1853,12 +1953,40 @@ async function reject(sql, me, body, request = null) {
 
   const step = pendingStep(steps);
   const standingIn = Boolean(step && step.username && step.username !== me.username);
+  /**
+   * The same guard as approve: a letter somebody else has just approved,
+   * sent or sent back cannot also be sent back by this press.
+   */
   if (step) {
-    await sql`UPDATE doc_steps SET state = 'rejected', acted_at = now(), comment = ${comment},
+    const claimed = await sql`
+      UPDATE doc_steps SET state = 'rejected', acted_at = now(), comment = ${comment},
                 acted_by = ${standingIn ? me.username : null}
-              WHERE id = ${step.id}`;
+              WHERE id = ${step.id} AND state = 'waiting'
+                AND EXISTS (SELECT 1 FROM documents WHERE id = ${doc.id}
+                            AND stage = ${doc.stage} AND sent_at IS NULL)
+              RETURNING id`;
+    if (!claimed.length) return json({ error: 'ALREADY_DONE' }, 409);
   }
-  await sql`UPDATE documents SET stage = 'rejected', updated_at = now() WHERE id = ${doc.id}`;
+  /**
+   * A Drive copy made at the secretary stage is of the file being thrown
+   * away. Forgotten here, so the corrected letter is archived afresh when it
+   * goes — otherwise send would see a Drive file already recorded, skip the
+   * upload, and purge the only copy of the letter that was actually sent.
+   */
+  const stopped = await sql`
+    UPDATE documents SET stage = 'rejected', updated_at = now(),
+                         drive_file_id = NULL, drive_url = NULL, archived_at = NULL,
+                         drive_sha256 = NULL
+    WHERE id = ${doc.id} AND stage <> 'rejected' AND stage <> 'sent' AND sent_at IS NULL
+    RETURNING id`;
+  if (!stopped.length) {
+    // Somebody else moved the letter first; the step goes back as it was.
+    if (step) {
+      await sql`UPDATE doc_steps SET state = 'waiting', acted_at = NULL, acted_by = NULL, comment = ''
+                WHERE id = ${step.id} AND state = 'rejected'`;
+    }
+    return json({ error: 'ALREADY_DONE' }, 409);
+  }
   await note(sql, doc.id, 'rejected', me.username, comment, { request });
   if (standingIn) {
     await note(sql, doc.id, 'acted_for', me.username, `ตีกลับแทน ${step.username}`, { request });
@@ -2249,15 +2377,36 @@ async function markSent(sql, me, body) {
     return json({ error: 'NOT_ALLOWED' }, 403);
   }
 
-  // The sending step is the last one, so completing it and sending are one act.
+  /**
+   * The sending step is the last one, so completing it and sending are one
+   * act — and only one press of ส่งแล้ว gets to do it. The letter is claimed
+   * first, by moving it to sent only if it is not sent (or sent back)
+   * already, so a double press or two secretaries at once cannot both
+   * archive, purge and announce it.
+   */
   if (step) {
-    await sql`UPDATE doc_steps SET state = 'approved', acted_at = now() WHERE id = ${step.id}`;
+    // The step is claimed first, as approve and reject claim it, so a
+    // ส่งแล้ว and a ตีกลับ pressed together cannot both go through.
+    const claimedStep = await sql`
+      UPDATE doc_steps SET state = 'approved', acted_at = now()
+      WHERE id = ${step.id} AND state = 'waiting'
+        AND EXISTS (SELECT 1 FROM documents WHERE id = ${doc.id}
+                    AND stage = ${doc.stage} AND sent_at IS NULL)
+      RETURNING id`;
+    if (!claimedStep.length) return json({ error: 'ALREADY_SENT' }, 409);
   }
-
-  await sql`
+  const claimed = await sql`
     UPDATE documents SET stage = 'sent', sent_at = now(), sent_by = ${me.username},
                          finished_at = COALESCE(finished_at, now()), updated_at = now()
-    WHERE id = ${doc.id}`;
+    WHERE id = ${doc.id} AND sent_at IS NULL AND stage <> 'sent' AND stage <> 'rejected'
+    RETURNING id`;
+  if (!claimed.length) {
+    if (step) {
+      await sql`UPDATE doc_steps SET state = 'waiting', acted_at = NULL
+                WHERE id = ${step.id} AND state = 'approved'`;
+    }
+    return json({ error: 'ALREADY_SENT' }, 409);
+  }
   await note(sql, doc.id, 'sent', me.username, clean(body.to || doc.recipient, 200));
 
   // The register's สถานะ follows the document. Best effort, like the rest of
@@ -2778,11 +2927,17 @@ async function extAct(sql, request, body) {
 
   if (decision === 'reject') {
     if (!comment) return json({ error: 'REASON_REQUIRED' }, 400);
-    await sql`
+    const claimed = await sql`
       UPDATE doc_steps
          SET state = 'rejected', acted_at = now(), comment = ${comment}, token_hash = NULL
-       WHERE id = ${step.id}`;
-    await sql`UPDATE documents SET stage = 'rejected', updated_at = now() WHERE id = ${doc.id}`;
+       WHERE id = ${step.id} AND state = 'waiting' AND token_hash = ${step.token_hash}
+       RETURNING id`;
+    if (!claimed.length) return json({ error: 'EXT_USED' }, 410);
+    // As in reject: a Drive copy of the file being thrown away is forgotten.
+    await sql`UPDATE documents SET stage = 'rejected', updated_at = now(),
+                                   drive_file_id = NULL, drive_url = NULL, archived_at = NULL,
+                                   drive_sha256 = NULL
+              WHERE id = ${doc.id}`;
     await note(sql, doc.id, 'rejected', null, `${extLabel}: ${comment}`, { actor: extLabel, request });
 
     await sql`DELETE FROM doc_files WHERE doc_id = ${doc.id} AND kind <> 'source'`;
@@ -2819,12 +2974,18 @@ async function extAct(sql, request, body) {
     sigPng = gotPng.buffer;
   }
 
-  // Invalidate token immediately so it can never be reused.
-  await sql`
+  /**
+   * Invalidate the token in the same statement that uses it, and only if it
+   * is still the live one, so the link works exactly once even when it is
+   * submitted twice at the same moment (a double tap, a retrying browser).
+   */
+  const claimed = await sql`
     UPDATE doc_steps
        SET state = 'approved', acted_at = now(), comment = ${comment},
            ext_sig_png = ${sigPng}, token_hash = NULL
-     WHERE id = ${step.id}`;
+     WHERE id = ${step.id} AND state = 'waiting' AND token_hash = ${step.token_hash}
+     RETURNING id`;
+  if (!claimed.length) return json({ error: 'EXT_USED' }, 410);
 
   const after = await sql`SELECT * FROM doc_steps WHERE doc_id = ${doc.id} ORDER BY position`;
   const next = pendingStep(after);
