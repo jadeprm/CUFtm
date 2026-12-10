@@ -11458,5 +11458,200 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
 }
 
+// ===========================================================================
+head('SEC-10. Bookings, nudges, ordinary agendas, meeting visibility, late replies and LINE');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('sec10pass99');
+  for (const [u, dept, access] of [
+    ['U10Host', 'secretariat', 'editor'],
+    ['U10Booker', 'content', 'inner'],
+    ['U10Asst', 'oper1', 'inner'],
+    ['U10View', 'oper1', 'inner'],
+  ]) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${access}, ${dept}, true, ${pwHash}, ${pwSalt}, now())
+      ON CONFLICT (username) DO UPDATE SET department = EXCLUDED.department, access = EXCLUDED.access,
+        active = true, suspended = false, office_approval = false, password_hash = EXCLUDED.password_hash,
+        password_salt = EXCLUDED.password_salt, email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'sec10pass99' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+  await sql`DELETE FROM user_assistants WHERE principal = 'U10Host'`;
+  await sql`INSERT INTO user_assistants (principal, assistant, scopes, active, created_by)
+            VALUES ('U10Host', 'U10Asst', ${JSON.stringify({ schedule: true, tasks: true })}::jsonb, true, 'Jade_Pres'),
+                   ('U10Host', 'U10View', ${JSON.stringify({ viewAll: true })}::jsonb, true, 'Jade_Pres')`;
+
+  // (a) A booker cannot move the host's appointment through their mirror row.
+  const day = addDaysIsoTest(todayIsoForTest(), 4);
+  const wd = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(`${day}T12:00:00Z`).getUTCDay()];
+  r = await call(calApi, '/api/calendar?do=office', { method: 'PUT', as: 'U10Host',
+    body: { windows: [{ day: wd, from: '09:00', to: '12:00', slot: 30, place: 'ห้อง 10' }] } });
+  ok('(the host opens office hours)', r.status === 200, JSON.stringify(r.data));
+  r = await call(calApi, '/api/calendar?do=book', { method: 'POST', as: 'U10Booker', body: { host: 'U10Host', on: day, at: '09:00', note: 'ขอคุย' } });
+  ok('(a direct booking is made)', r.status === 201 && r.data.bookingId, JSON.stringify(r.data));
+  const bk = r.data.bookingId;
+  const rowOf = async (owner) => (await sql`SELECT * FROM appointments WHERE booking_id = ${bk} AND owner = ${owner}`)[0];
+  const mirror = await rowOf('U10Booker');
+  const hostRow = await rowOf('U10Host');
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker',
+    body: { id: mirror.id, title: mirror.title, on: day, at: '19:00', to: '23:00', place: 'บ้านฉัน', note: '' } });
+  ok('the booker cannot move a booking through their own copy', r.status === 403 && r.data.error === 'BOOKING_HOST_ONLY', JSON.stringify(r.data));
+  let hostNow = await rowOf('U10Host');
+  ok('...and the host\'s appointment stays where it was',
+    new Date(hostNow.starts_at).getTime() === new Date(hostRow.starts_at).getTime() && hostNow.place === hostRow.place);
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker',
+    body: { id: mirror.id, title: 'นัดของฉัน', on: day, at: '09:00', to: '09:30', place: mirror.place, note: mirror.note } });
+  ok('...but may relabel their own copy', r.status === 200 && r.data.appointment?.title === 'นัดของฉัน', JSON.stringify(r.data));
+  ok('...which leaves the host\'s title alone', (await rowOf('U10Host')).title === hostRow.title);
+  r = await call(calApi, `/api/calendar?do=schedule&from=${day}&to=${day}`, { as: 'U10Booker' });
+  ok('the schedule tells the booker\'s page who hosts the booking',
+    (r.data.appointments || []).some((a) => a.id === mirror.id && a.host === 'U10Host'), JSON.stringify(r.data.appointments));
+  r = await call(calApi, `/api/calendar?do=schedule&from=${day}&to=${day}`, { as: 'U10Host' });
+  ok('...and the host\'s page that it is theirs',
+    (r.data.appointments || []).some((a) => a.id === hostRow.id && a.host === 'U10Host'), JSON.stringify(r.data.appointments));
+  await sql`DELETE FROM notifications WHERE username = 'U10Booker'`;
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Host',
+    body: { id: hostRow.id, on: day, at: '10:00', to: '10:30' } });
+  ok('the host can still move it', r.status === 200, JSON.stringify(r.data));
+  hostNow = await rowOf('U10Host');
+  ok('...and the booker\'s copy moves with it',
+    new Date((await rowOf('U10Booker')).starts_at).getTime() === new Date(hostNow.starts_at).getTime()
+    && new Date(hostNow.starts_at).getTime() !== new Date(hostRow.starts_at).getTime());
+  ok('...and the booker is told', (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'U10Booker' AND title LIKE 'เปลี่ยนเวลานัดหมาย%'`)[0].n === 1);
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Asst',
+    body: { id: hostRow.id, on: day, at: '10:30', to: '11:00' } });
+  ok('the host\'s schedule assistant can move it too', r.status === 200, JSON.stringify(r.data));
+
+  // Through an approved request: the request row follows only the host's moves.
+  await sql`UPDATE users SET office_approval = true WHERE username = 'U10Host'`;
+  r = await call(calApi, '/api/calendar?do=book', { method: 'POST', as: 'U10Booker', body: { host: 'U10Host', on: day, at: '11:30', note: 'ขออีกนัด' } });
+  const reqId = r.data.request?.id;
+  r = await call(calApi, '/api/calendar?do=booking-decide', { method: 'POST', as: 'U10Host', body: { id: reqId, action: 'approve' } });
+  ok('(the host approves a request)', r.status === 200 && r.data.appointmentId, JSON.stringify(r.data));
+  const hostAppt2 = r.data.appointmentId;
+  const [mirror2] = await sql`SELECT a.* FROM appointments a JOIN appointments h ON h.booking_id = a.booking_id
+                              WHERE h.id = ${hostAppt2} AND a.owner = 'U10Booker'`;
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker', body: { id: mirror2.id, at: '08:00', to: '08:30' } });
+  ok('an approved booking cannot be moved by the booker either', r.status === 403 && r.data.error === 'BOOKING_HOST_ONLY', JSON.stringify(r.data));
+  ok('...and the approved request keeps its time', (await sql`SELECT at FROM booking_requests WHERE id = ${reqId}`)[0].at === '11:30');
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Host', body: { id: hostAppt2, at: '11:00', to: '11:30' } });
+  ok('the host moving it updates the approved request', r.status === 200 &&
+    (await sql`SELECT at FROM booking_requests WHERE id = ${reqId}`)[0].at === '11:00', JSON.stringify(r.data));
+  await sql`UPDATE users SET office_approval = false WHERE username = 'U10Host'`;
+
+  // (b) A nudge goes out in someone's name only if the sender assists them on tasks.
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_nudge'`;
+  await sql`INSERT INTO tasks (id, title, created_by, on_behalf_of, department) VALUES ('t_sec10_nudge', 'SEC10 งานทวง', 'U10Asst', 'U10Host', 'oper1')`;
+  await sql`INSERT INTO task_people (task_id, username, via) VALUES ('t_sec10_nudge', 'U10Booker', 'named') ON CONFLICT DO NOTHING`;
+  const nudgeAs = async (who, body) => {
+    await sql`DELETE FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+    const res = await call(tasksApi, '/api/tasks?do=nudge', { method: 'POST', as: who, body: { id: 't_sec10_nudge', message: 'ทวง', ...body } });
+    const [row] = await sql`SELECT principal FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+    return { status: res.status, error: res.data.error, principal: row?.principal };
+  };
+  let n = await nudgeAs('admin', {});
+  ok('an admin nudging a task made for someone else nudges in their own name', n.status === 200 && n.principal === 'Jade_Pres', JSON.stringify(n));
+  n = await nudgeAs('admin', { onBehalfOf: 'U10Host' });
+  ok('...even when they ask for the principal\'s name', n.principal === 'Jade_Pres', JSON.stringify(n));
+  n = await nudgeAs('U10View', {});
+  ok('a view-only assistant nudges in their own name', n.status === 200 && n.principal === 'U10View', JSON.stringify(n));
+  n = await nudgeAs('U10Asst', { onBehalfOf: 'U10Host' });
+  ok('a tasks assistant may nudge in their principal\'s name', n.status === 200 && n.principal === 'U10Host', JSON.stringify(n));
+  n = await nudgeAs('U10Asst', {});
+  ok('...which is also the default on a task made for that principal', n.principal === 'U10Host', JSON.stringify(n));
+  await sql`DELETE FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_nudge'`;
+
+  // (c) An approved item on an ordinary agenda is no longer the proposer's to change.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'U10Host',
+    body: { title: 'SEC10 ประชุมสามัญ', meetsOn: '2027-03-12', meetsAt: '18:00', kind: 'ordinary', template: 'blank',
+            people: ['U10Host', 'U10Booker'] } });
+  const ordMtg = r.data.id || r.data.meeting?.id;
+  ok('(an ordinary meeting is created)', Boolean(ordMtg), JSON.stringify(r.data));
+  await sql`INSERT INTO meeting_agenda (id, meeting_id, slot, title, minutes, proposed_by, review_state, review_dept, proposed_at)
+            VALUES ('ag_s10_ok', ${ordMtg}, 1, 'SEC10 อนุมัติแล้ว', 5, 'U10Booker', 'approved', 'content', now()),
+                   ('ag_s10_wait', ${ordMtg}, 2, 'SEC10 รอ', 5, 'U10Booker', 'pending', 'content', now())`;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_ok', title: 'SEC10 แก้หลังอนุมัติ' } });
+  ok('the proposer cannot reword an approved item', r.status === 403 && r.data.error === 'ITEM_ALREADY_REVIEWED', JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_ok', slot: 2 } });
+  ok('...nor move it', r.status === 403 && r.data.error === 'ITEM_ALREADY_REVIEWED', JSON.stringify(r.data));
+  ok('...and it still reads as approved', (await sql`SELECT title FROM meeting_agenda WHERE id = 'ag_s10_ok'`)[0].title === 'SEC10 อนุมัติแล้ว');
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_wait', title: 'SEC10 รอ (แก้)' } });
+  ok('a pending proposal can still be tidied before the deadline', r.status === 200, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Host', body: { id: 'ag_s10_ok', slot: 2 } });
+  ok('whoever runs the meeting can still reorder it', r.status === 200, JSON.stringify(r.data));
+  await sql`UPDATE meetings SET meets_on = ${addDaysIsoTest(todayIsoForTest(), 1)} WHERE id = ${ordMtg}`;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_wait', title: 'SEC10 สายไป' } });
+  ok('after proposals close a pending one is frozen too', r.status === 400 && r.data.error === 'PROPOSALS_CLOSED', JSON.stringify(r.data));
+  await sql`DELETE FROM meeting_agenda WHERE meeting_id = ${ordMtg}`;
+  await sql`DELETE FROM meetings WHERE id = ${ordMtg}`;
+
+  // (d) Chair notes and action items need a meeting the person can see.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'U10Host',
+    body: { title: 'SEC10 ลับเฉพาะ', meetsOn: addDaysIsoTest(todayIsoForTest(), 6), meetsAt: '10:00', template: 'blank', people: ['U10Host'] } });
+  const secretMtg = r.data.id || r.data.meeting?.id;
+  ok('(a private meeting is created)', Boolean(secretMtg), JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=mtgaction', { method: 'POST', as: 'U10Booker', body: { meetingId: secretMtg, title: 'แอบดู' } });
+  ok('an action item on a meeting you cannot see is refused like a missing one', r.status === 404 && r.data.error === 'NO_SUCH_MEETING', JSON.stringify(r.data));
+  r = await call(eventsApi, `/api/events?do=mtgaction&id=${secretMtg}`, { as: 'U10Booker' });
+  ok('...listing them too', r.status === 404, JSON.stringify(r.data));
+  r = await call(eventsApi, `/api/events?do=mtgnote&id=${secretMtg}`, { as: 'U10Booker' });
+  ok('...and a chair note', r.status === 404, JSON.stringify(r.data));
+  await sql`INSERT INTO meeting_action_items (id, meeting_id, principal, title, created_by)
+            VALUES ('ma_s10', ${secretMtg}, 'U10Booker', 'แอบแปลง', 'U10Booker')`;
+  r = await call(eventsApi, '/api/events?do=mtgaction-convert', { method: 'POST', as: 'U10Booker', body: { id: 'ma_s10' } });
+  ok('...and converting one does not leak the meeting into a task', r.status === 404 &&
+    (await sql`SELECT count(*)::int AS n FROM tasks WHERE description LIKE '%SEC10 ลับเฉพาะ%'`)[0].n === 0, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=mtgaction', { method: 'POST', as: 'U10Host', body: { meetingId: secretMtg, title: 'งานจริง' } });
+  ok('the organiser still adds action items', r.status === 201, JSON.stringify(r.data));
+  await sql`DELETE FROM meeting_action_items WHERE meeting_id = ${secretMtg}`;
+  await sql`DELETE FROM meetings WHERE id = ${secretMtg}`;
+
+  // (e) A late reply to a standing invitation adds nobody.
+  await sql`INSERT INTO meetings (id, title, meets_on, meets_at, created_by, circles)
+            VALUES ('m_s10_past', 'SEC10 ผ่านไปแล้ว', ${addDaysIsoTest(todayIsoForTest(), -2)}, '10:00', 'U10Host', 'everyone')`;
+  r = await call(eventsApi, '/api/events?do=reply', { method: 'POST', as: 'U10Booker', body: { kind: 'meeting', id: 'm_s10_past', reply: 'accepted' } });
+  ok('a late reply is refused', r.status === 400 && r.data.error === 'TOO_LATE_TO_REPLY', JSON.stringify(r.data));
+  ok('...and does not add the person to the meeting',
+    (await sql`SELECT count(*)::int AS n FROM meeting_people WHERE meeting_id = 'm_s10_past'`)[0].n === 0);
+  await sql`DELETE FROM meetings WHERE id = 'm_s10_past'`;
+
+  // (g) LINE link codes: ten wrong guesses an hour per LINE account.
+  const guesser = 'Usec10guess';
+  await sql`DELETE FROM ext_rate_limits WHERE ip = ${'line:' + guesser}`;
+  r = await call(lineApi, '/api/line?do=code', { method: 'POST', as: 'U10Asst' });
+  const realCode = r.data.code;
+  ok('(a link code is issued)', Boolean(realCode), JSON.stringify(r.data));
+  for (let i = 0; i < 10; i += 1) await lineApi(lineHook(sayToBot(guesser, `ZZ${String(i).padStart(4, '0')}`)));
+  ok('wrong codes are refused', lastReply().includes('ไม่ถูกต้องหรือหมดอายุ'), lastReply().slice(0, 40));
+  await lineApi(lineHook(sayToBot(guesser, realCode)));
+  ok('after ten misses even the right code waits', lastReply().includes('หลายครั้งเกินไป'), lastReply().slice(0, 40));
+  ok('...and nothing was linked', (await sql`SELECT count(*)::int AS n FROM line_links WHERE line_user_id = ${guesser}`)[0].n === 0);
+  await sql`DELETE FROM ext_rate_limits WHERE ip = ${'line:' + guesser}`;
+  await lineApi(lineHook(sayToBot(guesser, realCode)));
+  ok('once the hour has passed the code links', lastReply().includes('เชื่อมต่อเรียบร้อย'), lastReply().slice(0, 40));
+  ok('...and a right code does not wipe the count of tries',
+    (await sql`SELECT count(*)::int AS n FROM ext_rate_limits WHERE ip = ${'line:' + guesser} AND bucket = 'line-link'`)[0].n === 1);
+
+  // (f) #task-status keeps done_at in step, as the web does.
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_line'`;
+  await sql`INSERT INTO tasks (id, title, created_by, department) VALUES ('t_sec10_line', 'SEC10 งานผ่าน LINE', 'U10Asst', 'oper1')`;
+  await sql`INSERT INTO task_people (task_id, username, via) VALUES ('t_sec10_line', 'U10Asst', 'named') ON CONFLICT DO NOTHING`;
+  await lineApi(lineHook(sayToBot(guesser, '#task-status t_sec10_line done')));
+  let [lt] = await sql`SELECT status, done_at FROM tasks WHERE id = 't_sec10_line'`;
+  ok('marking a task done from LINE stamps done_at', lt.status === 'done' && lt.done_at !== null, JSON.stringify(lt) + ' ' + lastReply().slice(0, 40));
+  await lineApi(lineHook(sayToBot(guesser, '#task-status t_sec10_line doing')));
+  [lt] = await sql`SELECT status, done_at FROM tasks WHERE id = 't_sec10_line'`;
+  ok('...and moving it back clears it', lt.status === 'doing' && lt.done_at === null, JSON.stringify(lt));
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_line'`;
+  await sql`DELETE FROM line_links WHERE line_user_id = ${guesser}`;
+  await sql`DELETE FROM user_assistants WHERE principal = 'U10Host'`;
+  await sql`DELETE FROM appointments WHERE owner IN ('U10Host', 'U10Booker')`;
+  await sql`DELETE FROM booking_requests WHERE host = 'U10Host'`;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

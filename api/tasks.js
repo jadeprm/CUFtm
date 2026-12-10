@@ -714,36 +714,22 @@ async function handleNudge(sql, me, request, url) {
     return json({ error: 'NO_RECIPIENTS' }, 400);
   }
 
-  const requestedPrincipal = clean(body.principal ?? body.for ?? body.onBehalfOf, 64);
-  let actingPrincipal = null;
-  if (requestedPrincipal && actsForOrSelf(me, requestedPrincipal, null)) {
-    actingPrincipal = requestedPrincipal;
-  } else if (!task.onBehalfOf && task.createdBy !== me.username) {
-    const taskPrincipals = assistingPrincipals(me, 'tasks');
-    const deptPrincipal = (me.assisting || []).find((a) => {
-      if (!a || a.active === false || !a.scopes?.tasks) return false;
-      const depts = a.principalDepts || [];
-      return (
-        (task.department && depts.includes(task.department)) ||
-        (task.dept && depts.includes(task.dept)) ||
-        (task.departments || []).some((d) => depts.includes(typeof d === 'string' ? d : d?.key))
-      );
-    })?.principal || null;
-    const viewAllPrincipal = (me.assisting || []).find(
-      (a) => a && a.active !== false && a.scopes?.viewAll,
-    )?.principal || null;
-    actingPrincipal =
-      taskPrincipals.find((p) => task.createdBy === p) ||
-      deptPrincipal ||
-      taskPrincipals.find((p) =>
-        (task.assignees || []).includes(p) ||
-        (task.viewers || []).includes(p)
-      ) ||
-      viewAllPrincipal ||
-      assistingPrincipals(me, null)[0] ||
-      null;
-  }
-  const principal = task.onBehalfOf || actingPrincipal || me.username;
+  /**
+   * Whose name the nudge goes out in.
+   *
+   * A nudge reads "(ในนาม <principal>)", so the name must be somebody the
+   * sender really speaks for: themselves, or a principal they assist with
+   * tasks. The one asked for, else the task's own principal, is used only when
+   * that holds; otherwise the nudge is simply the sender's own. Nothing is
+   * guessed from other links — a view-only link or an unrelated principal is
+   * not a licence to write in their name.
+   */
+  const requestedPrincipal = clean(body.principal ?? body.for ?? body.onBehalfOf, 64)
+    || task.onBehalfOf || '';
+  const principal = requestedPrincipal
+    && (requestedPrincipal === me.username || canAssistPrincipal(me, requestedPrincipal, 'tasks'))
+    ? requestedPrincipal
+    : me.username;
 
   const nudgeId = `ndg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const channel = clean(body.channel, 24) || 'bell';
