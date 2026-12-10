@@ -1673,8 +1673,10 @@
 
     /** Strips near-white background from an uploaded photo/scan and trims transparent margins. */
     function processUploadedImage(img) {
+      // Both sides capped: the server refuses a signature image much larger.
       var maxW = 900;
-      var sc = img.width > maxW ? maxW / img.width : 1;
+      var maxH = 900;
+      var sc = Math.min(1, maxW / (img.width || 1), maxH / (img.height || 1));
       var w = Math.max(1, Math.round(img.width * sc));
       var hgt = Math.max(1, Math.round(img.height * sc));
       var tmp = document.createElement('canvas');
@@ -5513,7 +5515,7 @@
                     }).catch(function (err) { b.disabled = false; alert(errText(err.code)); });
                   },
                 }) : null,
-                h('button', {
+                data.mayEditExtEmail ? h('button', {
                   type: 'button', class: 'btn sm ghost', text: t('docExtEditEmail'),
                   onclick: function () {
                     var next = prompt(t('docExtEditEmailPrompt'), p.extEmail || '');
@@ -5524,7 +5526,7 @@
                       .then(function () { load(); })
                       .catch(function (err) { alert(errText(err.code)); });
                   },
-                }),
+                }) : null,
               ]) : null,
             /**
              * Who actually dealt with it, when that was not the person whose
@@ -5643,6 +5645,7 @@
         approved_no_sign: 'docEvApprovedNoSign', acted_for: 'docEvActedFor',
         prechecked: 'docEvPrechecked',
         rejected: 'docEvRejected', resent: 'docEvResent', expired: 'docEvExpired',
+        ext_email_changed: 'docEvExtEmailChanged',
         completed: 'docEvCompleted', mark_moved: 'docEvMarkMoved', replaced: 'docEvReplaced',
         revived: 'docEvRevived', sent: 'docEvSent',
       };
