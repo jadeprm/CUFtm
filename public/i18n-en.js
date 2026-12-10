@@ -2389,7 +2389,7 @@ Object.assign(window.STRINGS, {
     errNotAPng: 'The signature must be a PNG image.',
     errResendTooSoon: 'A link was just sent to this signer. You can resend once every 15 minutes.',
     errTooManyResends: 'You have reached this hour\'s limit of 10 emails to external signers. Please try again later.',
-    errExtEmailOwnerOnly: 'Only the document\'s creator or an admin can change an external signer\'s email.',
+    errExtEmailOwnerOnly: 'Only the document\'s creator, an admin or a co-admin can change an external signer\'s email.',
     errSelfAssistant: 'Cannot assign yourself as your own assistant.',
     errAlreadyDecided: 'This item has already been decided.',
     errAlreadyConverted: 'This action item has already been converted to a task.',

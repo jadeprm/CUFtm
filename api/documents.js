@@ -3197,13 +3197,13 @@ function canManageExternal(me, doc) {
  * Who may point an external step at a different inbox. The address is the
  * external signer's whole identity — the link goes there and the name printed
  * under the signature stays the same — so only the letter's own creator, the
- * principal it was written for, or an admin may change it; not every
- * secretary or assistant who can resend.
+ * principal it was written for, an admin or a co-admin may change it; not
+ * every secretary or assistant who can resend.
  */
 function canChangeExternalEmail(me, doc) {
   return doc.created_by === me.username ||
     Boolean(doc.on_behalf_of && doc.on_behalf_of === me.username) ||
-    me.access === 'admin';
+    me.access === 'admin' || me.access === 'coadmin';
 }
 
 /**

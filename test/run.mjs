@@ -11897,6 +11897,8 @@ head('SEC-3. External signers: who may move the address, how often mail goes, ho
   s3 = await call(docsApi, '/api/documents?do=ext-email', { method: 'POST', as: 's3other',
     body: { id: s3Doc, stepId: s3Step, email: 'attacker@example.net' } });
   ok('...nor can somebody with no part in it', s3.status === 403, JSON.stringify(s3.data));
+  s3 = await call(docsApi, `/api/documents?id=${s3Doc}`, { as: 'coadmin' });
+  ok('a co-admin is offered the address change', s3.data.mayEditExtEmail === true, JSON.stringify(s3.data.mayEditExtEmail));
   const [unmoved] = await sql`SELECT ext_email FROM doc_steps WHERE id = ${s3Step}`;
   ok('...and the address is untouched', unmoved.ext_email === 'outside@example.org', unmoved.ext_email);
 
