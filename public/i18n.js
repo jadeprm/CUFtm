@@ -2132,6 +2132,7 @@ window.STRINGS = {
     errNotASecretary: 'คนนี้ยังไม่ได้เป็นเลขานุการ',
     errAlreadyActedOn: 'มีคนอนุมัติไปแล้ว ลบเองไม่ได้',
     errAlreadySent: 'เอกสารถูกส่งไปแล้ว',
+    errAlreadyDone: 'มีคนดำเนินการขั้นนี้ไปแล้ว โหลดหน้าใหม่เพื่อดูสถานะล่าสุด',
     errLastAdmin: 'ต้องเหลือ Admin อย่างน้อยหนึ่งคน',
     errBadAccess: 'ไม่รู้จักระดับสิทธิ์นี้',
 
@@ -2560,6 +2561,7 @@ window.ERROR_KEYS = {
   NOT_A_SECRETARY: 'errNotASecretary',
   ALREADY_ACTED_ON: 'errAlreadyActedOn',
   ALREADY_SENT: 'errAlreadySent',
+  ALREADY_DONE: 'errAlreadyDone',
   HOME_NOT_GRANTED: 'errHomeNotGranted',
   NOT_TASK_OWNER: 'errNotTaskOwner',
   BAD_LINK: 'errBadLink',

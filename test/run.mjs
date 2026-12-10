@@ -11576,5 +11576,216 @@ head('SEC-1. Signing chain: nobody can put somebody else’s signature on a lett
   await sql`DELETE FROM users WHERE username IN ('Sec1_Mem', 'Sec1_Out')`;
 }
 
+head('SEC-2. Document concurrency and archive integrity');
+{
+  const { createHash } = await import('node:crypto');
+  /** A merchant letter, put in by its head; its chain is check → director → secretary. */
+  async function sec2Letter(title) {
+    const chain = (await call(docsApi, '/api/documents?do=propose',
+      { method: 'POST', as: 'merch', body: { department: 'merchant' } })).data.steps;
+    const made = await call(docsApi, '/api/documents?do=create', {
+      method: 'POST', as: 'merch',
+      body: {
+        recipientEmail: 'office@example.ac.th', title, pdf: await makePdf(1), department: 'merchant',
+        steps: chain.map((s) => ({ role: s.role, username: s.username,
+          mark: s.signs ? { page: 1, x: 0.6, y: 0.75, w: 0.25, h: 0.07 } : null })),
+      },
+    });
+    return made.data.id;
+  }
+  /**
+   * The admin presses every step up to เลขานุการ, and may also stand in for
+   * เลขานุการ to send or send back — so nothing here depends on which
+   * secretary sessions earlier sections left signed in.
+   */
+  const secretaryOf = async () => 'admin';
+  async function sec2ToSecretary(id) {
+    for (let guard = 0; guard < 8; guard++) {
+      const view = (await call(docsApi, `/api/documents?id=${id}`, { as: 'admin' })).data;
+      const step = (view.steps || []).find((st) => st.state === 'waiting');
+      if (!step || step.role === 'secretary') return true;
+      const res = await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id } });
+      if (res.status !== 200) return false;
+    }
+    return false;
+  }
+  const keptEnv = ['GOOGLE_DRIVE_REFRESH_TOKEN', 'GOOGLE_DRIVE_FOLDER_ID', 'DOC_SHEET_ID']
+    .map((k) => [k, process.env[k]]);
+  process.env.GOOGLE_DRIVE_REFRESH_TOKEN = '1//test-refresh';
+  process.env.GOOGLE_DRIVE_FOLDER_ID = 'folder-of-the-fair';
+
+  /**
+   * (a) Two presses of approve at the same moment: one wins, the other is told.
+   *
+   * The step after the one being pressed belongs to an external signer, whom
+   * nobody inside may press for. So whichever way the two requests interleave,
+   * a second success could only be the same step approved twice — exactly
+   * what the guard stops (409 when they really overlap, 403 if one finished
+   * before the other began).
+   */
+  const raceId = await sec2Letter('SEC2 กดอนุมัติพร้อมกัน');
+  const raceFirst = (await sql`SELECT min(position) AS p FROM doc_steps WHERE doc_id = ${raceId}`)[0].p;
+  await sql`UPDATE doc_steps SET role = 'external', username = NULL, signs = false,
+                   ext_name = 'ผู้ลงนามภายนอก', ext_email = 'outside@example.com'
+            WHERE doc_id = ${raceId} AND position = (SELECT min(position) FROM doc_steps
+                                                     WHERE doc_id = ${raceId} AND position > ${raceFirst})`;
+  const approvedBefore = (await sql`SELECT count(*)::int AS n FROM doc_steps
+                                    WHERE doc_id = ${raceId} AND state = 'approved'`)[0].n;
+  const [a1, a2] = await Promise.all([
+    call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: raceId } }),
+    call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'admin', body: { id: raceId } }),
+  ]);
+  ok('two approves at once: only one goes through',
+    [a1, a2].filter((x) => x.status === 200).length === 1 &&
+    [a1, a2].some((x) => (x.status === 409 && x.data.error === 'ALREADY_DONE') ||
+      (x.status === 403 && x.data.error === 'NOT_YOUR_TURN')),
+    JSON.stringify([a1.status, a1.data.error, a2.status, a2.data.error]));
+  const raceSteps = await sql`SELECT state FROM doc_steps WHERE doc_id = ${raceId} ORDER BY position`;
+  ok('...and only one step moved', raceSteps.filter((s) => s.state === 'approved').length === approvedBefore + 1,
+    JSON.stringify(raceSteps));
+  ok('...with one approval in the history',
+    (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${raceId}
+               AND kind IN ('approved', 'signed', 'approved_no_sign')`)[0].n === 1);
+
+  // ...and two presses of ส่งแล้ว at once, on a letter that is ready to go.
+  const sendId = await sec2Letter('SEC2 กดส่งพร้อมกัน');
+  ok('the chain carries on normally to เลขานุการ', await sec2ToSecretary(sendId));
+  const [s1, s2] = await Promise.all([
+    call(docsApi, '/api/documents?do=send', { method: 'POST', as: 'admin', body: { id: sendId, to: 'ผู้รับ' } }),
+    call(docsApi, '/api/documents?do=send', { method: 'POST', as: 'admin', body: { id: sendId, to: 'ผู้รับ' } }),
+  ]);
+  ok('two sends at once: only one goes through',
+    [s1, s2].filter((x) => x.status === 200).length === 1 &&
+    [s1, s2].some((x) => (x.status === 409 && x.data.error === 'ALREADY_SENT') || x.status === 403),
+    JSON.stringify([s1.status, s1.data.error, s2.status, s2.data.error]));
+  ok('...with one ส่งแล้ว in the history',
+    (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${sendId} AND kind = 'sent'`)[0].n === 1);
+
+  // A send and a ตีกลับ at once cannot both happen either.
+  const bothId = await sec2Letter('SEC2 ส่งและตีกลับพร้อมกัน');
+  await sec2ToSecretary(bothId);
+  const bothSec = await secretaryOf(bothId);
+  const [b1, b2] = await Promise.all([
+    call(docsApi, '/api/documents?do=send', { method: 'POST', as: bothSec, body: { id: bothId, to: 'x' } }),
+    call(docsApi, '/api/documents?do=reject', { method: 'POST', as: bothSec, body: { id: bothId, comment: 'ผิด' } }),
+  ]);
+  const [bothRow] = await sql`SELECT stage, sent_at FROM documents WHERE id = ${bothId}`;
+  ok('a send and a ตีกลับ at once: exactly one wins, and the letter agrees with it',
+    [b1, b2].filter((x) => x.status === 200).length === 1 &&
+    (b1.status === 200 ? bothRow.stage === 'sent' : (bothRow.stage === 'rejected' && !bothRow.sent_at)),
+    JSON.stringify([b1.status, b1.data.error, b2.status, b2.data.error, bothRow.stage]));
+
+  // An external signer's link submitted twice at once is used once.
+  const extId = await sec2Letter('SEC2 ผู้ลงนามภายนอกกดสองครั้ง');
+  const rawToken = 'sec2-external-token-' + Date.now().toString(36);
+  const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+  await sql`
+    UPDATE doc_steps SET role = 'external', username = NULL, signs = false,
+           ext_name = 'ผู้ลงนามภายนอก', ext_email = 'outside@example.com',
+           token_hash = ${tokenHash}, token_expires_at = now() + interval '1 day'
+     WHERE doc_id = ${extId} AND position = (SELECT min(position) FROM doc_steps WHERE doc_id = ${extId})`;
+  const extCall = () => call(docsApi, '/api/documents?do=ext-act', {
+    method: 'POST', body: { token: rawToken, decision: 'approve', consent: true } });
+  const [e1, e2] = await Promise.all([extCall(), extCall()]);
+  ok('an external link submitted twice at once is used once',
+    [e1, e2].filter((x) => x.status === 200).length === 1 &&
+    [e1, e2].some((x) => x.status >= 400 && /^EXT_/.test(x.data.error || '')),
+    JSON.stringify([e1.status, e1.data.error, e2.status, e2.data.error]));
+  ok('...with one signature in the history',
+    (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${extId}
+               AND kind IN ('approved', 'signed')`)[0].n === 1);
+
+  // (b) Archived at the secretary stage, sent back, revived with a new file, sent.
+  const arcId = await sec2Letter('SEC2 ตีกลับหลังเก็บเข้าไดรฟ์');
+  await sec2ToSecretary(arcId);
+  const [arcBefore] = await sql`SELECT drive_file_id, drive_sha256 FROM documents WHERE id = ${arcId}`;
+  ok('a letter at the secretary stage is archived with the fingerprint of what was archived',
+    Boolean(arcBefore.drive_file_id && arcBefore.drive_sha256), JSON.stringify(arcBefore));
+  const arcSec = await secretaryOf(arcId);
+  r = await call(docsApi, '/api/documents?do=reject', { method: 'POST', as: arcSec, body: { id: arcId, comment: 'แก้วันที่' } });
+  const [arcRejected] = await sql`SELECT drive_file_id, drive_url, archived_at FROM documents WHERE id = ${arcId}`;
+  ok('a ตีกลับ forgets the Drive copy of the file it threw away',
+    r.status === 200 && !arcRejected.drive_file_id && !arcRejected.drive_url && !arcRejected.archived_at,
+    JSON.stringify(arcRejected));
+
+  const corrected = await makePdf(1);
+  const [v1, v2] = await Promise.all([
+    call(docsApi, '/api/documents?do=revive', { method: 'POST', as: 'admin', body: { id: arcId, pdf: corrected } }),
+    call(docsApi, '/api/documents?do=revive', { method: 'POST', as: 'admin', body: { id: arcId, pdf: corrected } }),
+  ]);
+  ok('two revives at once: only one goes through',
+    [v1, v2].filter((x) => x.status === 200).length === 1 &&
+    [v1, v2].some((x) => (x.status === 409 && x.data.error === 'ALREADY_DONE') || x.status === 403),
+    JSON.stringify([v1.status, v1.data.error, v2.status, v2.data.error]));
+  ok('...and only one revival in the history',
+    (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${arcId} AND kind = 'revived'`)[0].n === 1);
+
+  const [sentFile] = await sql`SELECT sha256 FROM doc_files WHERE doc_id = ${arcId} AND kind = 'signed'`;
+  r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
+  const [arcSent] = await sql`SELECT drive_file_id, drive_sha256 FROM documents WHERE id = ${arcId}`;
+  ok('the corrected letter is uploaded when it is sent, not skipped',
+    r.status === 200 && r.data.archived?.uploaded === true && arcSent.drive_file_id &&
+    arcSent.drive_file_id !== arcBefore.drive_file_id,
+    JSON.stringify([r.status, r.data.error, r.data.archived]));
+  ok('...and the Drive copy on record is of the letter actually sent',
+    Boolean(sentFile && arcSent.drive_sha256 === sentFile.sha256), JSON.stringify([arcSent.drive_sha256, sentFile?.sha256]));
+
+  // A Drive copy of a different version is re-uploaded rather than trusted.
+  const staleId = await sec2Letter('SEC2 ไฟล์เปลี่ยนหลังเก็บเข้าไดรฟ์');
+  await sec2ToSecretary(staleId);
+  const [staleBefore] = await sql`SELECT drive_file_id FROM documents WHERE id = ${staleId}`;
+  await sql`UPDATE documents SET drive_sha256 = 'an-older-version' WHERE id = ${staleId}`;
+  r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: await secretaryOf(staleId), body: { id: staleId, to: 'x' } });
+  ok('a Drive copy of another version of the letter is replaced before the purge',
+    r.data.archived?.uploaded === true &&
+    (await sql`SELECT drive_file_id FROM documents WHERE id = ${staleId}`)[0].drive_file_id !== staleBefore.drive_file_id,
+    JSON.stringify(r.data.archived));
+
+  // (c) Numbers taken at the same moment are all different.
+  const { registerDocument: sec2Register, lockRegisterTab, forgetPlan: sec2Forget } = await import('../lib/docregister.js');
+  makeTab('SEC2', 'SEC2', '09.09');
+  process.env.DOC_SHEET_ID = REGISTER_ID;
+  sec2Forget();
+  const numbered = await Promise.all([1, 2, 3, 4].map((i) => sec2Register({
+    unit: 'SEC2', title: `SEC2 เลขพร้อมกัน ${i}`, status: 'รออนุมัติ', responsible: 'x', sql })));
+  ok('four letters numbered at once get four different numbers',
+    numbered.every((n) => n.ok) && new Set(numbered.map((n) => n.number)).size === 4, JSON.stringify(numbered));
+  ok('...on four different rows',
+    new Set(numbered.map((n) => n.row)).size === 4 && registerLog('SEC2').length === 4,
+    JSON.stringify(registerLog('SEC2')));
+  ok('...and the lock is given back', (await sql`SELECT count(*)::int AS n FROM register_locks`)[0].n === 0);
+  const held = await lockRegisterTab(sql, 'sec2-held');
+  ok('a tab that is held cannot be taken', (await lockRegisterTab(sql, 'sec2-held', { waitMs: 200 })) === null);
+  await sql`UPDATE register_locks SET until = now() - interval '1 second' WHERE tab = 'sec2-held'`;
+  const taken = await lockRegisterTab(sql, 'sec2-held', { waitMs: 200 });
+  ok('...but one left behind past its lease is', typeof taken === 'function');
+  await held();
+  ok('...and the old holder cannot release the new one',
+    (await sql`SELECT count(*)::int AS n FROM register_locks WHERE tab = 'sec2-held'`)[0].n === 1);
+  await taken();
+
+  // (d) A member's own old letter is not pushed out by the committee's newer ones.
+  const oldId = 'sec2_old_letter';
+  await sql`INSERT INTO documents (id, title, created_by, stage, created_at, updated_at)
+            VALUES (${oldId}, 'SEC2 จดหมายเก่าของฉัน', 'Kluayhom_HeadMerchant', 'sent',
+                    now() - interval '400 days', now() - interval '400 days')`;
+  await sql`INSERT INTO documents (id, title, created_by, stage)
+            SELECT 'sec2_noise_' || g, 'SEC2 เอกสารอื่น ' || g, 'Jade_Pres', 'sent'
+              FROM generate_series(1, 210) g`;
+  r = await call(docsApi, '/api/documents', { as: 'merch' });
+  ok('a member still sees their own letter under 210 newer ones of other people',
+    r.status === 200 && r.data.documents.some((d) => d.id === oldId), String(r.data.documents?.length));
+  ok('...and none of the other people’s',
+    !r.data.documents.some((d) => String(d.id).startsWith('sec2_noise_')));
+  r = await call(docsApi, '/api/documents', { as: 'admin' });
+  ok('an admin still sees the committee’s most recent letters',
+    r.status === 200 && r.data.documents.some((d) => String(d.id).startsWith('sec2_noise_')));
+  await sql`DELETE FROM documents WHERE id = ${oldId} OR id LIKE 'sec2_noise_%'`;
+
+  registerTabs.delete('SEC2');
+  for (const [k, v] of keptEnv) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  sec2Forget();
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);
