@@ -11744,7 +11744,7 @@ head('SEC-2. Document concurrency and archive integrity');
   // The same person bounced and revived it, so (SEC-1) the earlier approvals
   // were taken back: walk it to the secretary again before sending.
   // The writer's own step was reset too, so the writer signs again first.
-  await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: arcId } });
+  await call(docsApi, '/api/documents?do=approve', { method: 'POST', as: 'merch', body: { id: arcId, withoutSignature: true } });
   await sec2ToSecretary(arcId);
   const [sentFile] = await sql`SELECT sha256 FROM doc_files WHERE doc_id = ${arcId} AND kind = 'signed'`;
   r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
