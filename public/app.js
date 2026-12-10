@@ -8509,7 +8509,15 @@
         if (mayNudge) {
           footer.appendChild(h('button', {
             class: 'btn nudge-btn',
-            onclick: function () { openNudgeModal(task, task.onBehalfOf || (taskPrincipals[0] && taskPrincipals[0].principal) || ''); },
+            onclick: function () {
+              // In someone's name only when this person assists them on tasks
+              // and the task is theirs; otherwise the nudge is their own.
+              var forP = taskPrincipals.filter(function (a) {
+                return a.principal === task.onBehalfOf || a.principal === task.createdBy ||
+                  (task.assignees || []).indexOf(a.principal) !== -1;
+              })[0];
+              openNudgeModal(task, forP ? forP.principal : '');
+            },
           }, [icon('bell'), h('span', { text: t('nudgeBtn') })]));
         }
         if (task.dueDate) {
@@ -17018,22 +17026,26 @@
           var a = minutesOfClock(eAt.value); var b = minutesOfClock(eTo.value);
           if (a !== null && (b === null || b <= a)) eTo.value = clockOfMinutes(a + 60);
         });
+        // The booker's copy of a booking: its time, place and note are the
+        // host's to change, so only the label of their own copy is offered.
+        var bookerSide = Boolean(appt.bookingId && appt.host && appt.host !== appt.owner);
         var editV = formModal(t('apptEdit'), [
           eErr,
           appt.kind !== 'booking' ? fieldOf(t('kind'), eKindSeg) : null,
           fieldOf(t('apptTitle'), eTitle),
-          fieldOf(t('when'), eOn),
-          h('div', { class: 'two' }, [fieldOf(t('from'), eAt), fieldOf(t('to'), eTo)]),
-          fieldOf(t('mtgPlace'), ePlace),
-          fieldOf(t('note'), eNote),
+          bookerSide ? h('p', { class: 'muted-line', text: t('bookingHostMoves') }) : null,
+          bookerSide ? null : fieldOf(t('when'), eOn),
+          bookerSide ? null : h('div', { class: 'two' }, [fieldOf(t('from'), eAt), fieldOf(t('to'), eTo)]),
+          bookerSide ? null : fieldOf(t('mtgPlace'), ePlace),
+          bookerSide ? null : fieldOf(t('note'), eNote),
         ].filter(Boolean), [h('button', {
           class: 'btn primary', text: t('save'),
           onclick: function () {
-            API.calendar.editAppt({
+            (bookerSide ? API.calendar.editAppt({ id: appt.id, kind: 'booking', title: eTitle.value }) : API.calendar.editAppt({
               id: appt.id, kind: appt.kind === 'booking' ? 'booking' : eKind,
               title: eTitle.value, on: eOn.value, at: eAt.value, to: eTo.value,
               place: ePlace.value, note: eNote.value,
-            }).then(function () { editV.remove(); refreshSchedule(); })
+            })).then(function () { editV.remove(); refreshSchedule(); })
               .catch(function (x) { eErr.hidden = false; eErr.textContent = errText(x.code); });
           },
         })]);
@@ -21019,7 +21031,7 @@
         API.tasks.nudge({
           id: task.id,
           message: msgIn.value.trim(),
-          onBehalfOf: defaultPrincipal || task.onBehalfOf || undefined,
+          onBehalfOf: defaultPrincipal || undefined,
         }).then(function (res) {
           var count = (res && Array.isArray(res.recipients) ? res.recipients.length : (res && res.notified)) || 1;
           okBanner.hidden = false;

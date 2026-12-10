@@ -9490,13 +9490,21 @@ ok('...but the sign-in endpoint still sees them, and says why',
 r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'nope' } });
 ok('a malformed address is refused', r.status === 400 && r.data.error === 'BAD_EMAIL');
 mailSent.length = 0;
+// SEC-8: email-send now asks for the account's current password.
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash, salt } = await hashPassword('contentMail9');
+  await sql`UPDATE users SET password_hash = ${hash}, password_salt = ${salt} WHERE username = 'Kungking_HeadCon'`;
+}
 r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'Kung@Example.test' } });
+ok('no code goes out without the current password', r.status === 403 && r.data.error === 'WRONG_PASSWORD' && mailSent.length === 0, JSON.stringify(r.data));
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'Kung@Example.test', password: 'contentMail9' } });
 ok('a code is emailed', r.status === 200 && mailSent.length === 1 && mailSent[0].to[0] === 'kung@example.test'
   && /^\d{6}$/.test(emCode() || ''), JSON.stringify(mailSent.at(-1)?.to));
 ok('...with the key taken from the environment, never the repository', mailSent[0].key === 'Bearer re_test_key');
 const emEmRow = (await sql`SELECT code_hash FROM email_otps ORDER BY created_at DESC LIMIT 1`)[0];
 ok('...and only a hash of it is stored', emEmRow.code_hash.length === 64 && !emEmRow.code_hash.includes(emCode()));
-r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'kung@example.test' } });
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'kung@example.test', password: 'contentMail9' } });
 ok('asking again at once is held back', r.status === 429 && r.data.error === 'CODE_TOO_SOON');
 const emKungCode = emCode();
 r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'content', body: { email: 'kung@example.test', code: '000000' === emKungCode ? '111111' : '000000' } });
@@ -9668,7 +9676,7 @@ process.env.RESEND_API_KEY = 're_test_key';
 await sql`DELETE FROM email_otps`;
 mailSent.length = 0;
 const twin = await Promise.all([1, 2, 3].map(() => call(authApi, '/api/auth?do=email-send',
-  { method: 'POST', as: 'content', body: { email: 'kung@example.test' } })));
+  { method: 'POST', as: 'content', body: { email: 'kung@example.test', password: 'contentMail9' } })));
 ok('three simultaneous requests send exactly one email', mailSent.length === 1, String(mailSent.length));
 ok('...and the others are told to wait', twin.filter((x) => x.status === 200).length === 1
   && twin.filter((x) => x.data.error === 'CODE_TOO_SOON').length === 2, twin.map((x) => x.status).join());
@@ -9760,10 +9768,16 @@ ok('...then changes it, keeping this device signed in', r.status === 200 && (awa
 
 // A new email address, proved at the new address.
 mailSent.length = 0; await sql`DELETE FROM email_otps`;
-r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test' } });
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', password: 'wrongPass1' } });
+ok('changing it needs the current password (SEC-8)', r.status === 403 && r.data.error === 'WRONG_PASSWORD');
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', password: 'thirdPass99' } });
 ok('a new address is sent its own code', r.status === 200 && mailSent.at(-1).to[0] === 'kaew.new@example.test');
+const kaewOldMail = (await sql`SELECT email FROM users WHERE username = 'Kaew_VP'`)[0].email;
 r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', code: emCode() } });
 ok('...and replaces the old one', r.status === 200 && r.data.user.email === 'kaew.new@example.test' && r.data.user.emailVerified);
+ok('...and the old address is told it changed (SEC-8)', !kaewOldMail || kaewOldMail === 'kaew.new@example.test'
+  || (mailSent.at(-1)?.to[0] === kaewOldMail && /changed/.test(mailSent.at(-1)?.subject || '')
+      && !String(mailSent.at(-1)?.html || '').includes('kaew.new@')), JSON.stringify(mailSent.at(-1)?.to));
 
 // A new username, proved by a code to the address already on the account.
 await sql`DELETE FROM email_otps`; mailSent.length = 0;
@@ -11127,11 +11141,16 @@ const secBody = (principal, assistant) => ({ principal, assistant, roleLabel: '�
 
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Kungking_HeadCon', 'Fah_StaffCon') });
 ok('a co-admin sets a secretary for a ประธานฝ่าย', r.status === 200 && r.data.principal === 'Kungking_HeadCon', JSON.stringify(r.data).slice(0, 160));
+// SEC-8: a co-admin used to be allowed to set another co-admin's secretary
+// (an all-scope secretary takes over that desk). cannotActOn says co-admins act
+// on editors only, so this is now refused, both ways.
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Gorn_VP', 'Fah_StaffCon') });
-ok('...and for another co-admin', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+ok('...but not for another co-admin', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN', JSON.stringify(r.data).slice(0, 160));
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Jade_Pres', 'Fah_StaffCon') });
-ok('...but not for an Admin account', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_ADMIN');
+ok('...nor for an Admin account', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_ADMIN');
 r = await call(usersApi, '/api/users?do=assistants&principal=Gorn_VP&assistant=Fah_StaffCon', { method: 'DELETE', as: 'coadmin' });
+ok('...nor remove one of theirs', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN');
+r = await call(usersApi, '/api/users?do=assistants&principal=Kungking_HeadCon&assistant=Fah_StaffCon', { method: 'DELETE', as: 'coadmin' });
 ok('a co-admin removes a secretary they set', r.status === 200 && r.data.removed !== false);
 
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'oper', body: { assistant: 'Yam_HeadSpon', scopes: { tasks: true } } });
@@ -12528,6 +12547,473 @@ head('SEC-6. Claims and invitations cannot be used to take over an account');
   await sql`DELETE FROM users WHERE username = 'Sec7_User'`;
   await sql`DELETE FROM auth_throttle`;
   if (keepResend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = keepResend;
+}
+
+head('SEC-8. Account lifecycle and admin guards');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash: s8Hash, salt: s8Salt } = await hashPassword('sec8Pass123');
+  const s8Users = [
+    ['S8_Head', 'editor'], ['S8_Mem', 'inner'], ['S8_CoA', 'coadmin'], ['S8_CoB', 'coadmin'],
+    ['S8_AdmA', 'admin'], ['S8_AdmB', 'admin'],
+  ];
+  for (const [u, access] of s8Users) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt,
+                         email, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${access}, 'content', true, ${s8Hash}, ${s8Salt}, ${u.toLowerCase() + '@sec8.test'}, now())
+      ON CONFLICT (username) DO UPDATE SET access = EXCLUDED.access, active = true, suspended = false,
+        password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt,
+        email = EXCLUDED.email, email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'sec8Pass123' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+
+  // ---- (a) a deleted account's name is retired ----------------------------
+  await sql`INSERT INTO signature_delegates (owner, delegate) VALUES ('S8_Head', 'S8_Mem'), ('S8_AdmA', 'S8_Head')
+            ON CONFLICT DO NOTHING`;
+  await sql`INSERT INTO pres_oversight (username, department) VALUES ('S8_Head', 'content') ON CONFLICT DO NOTHING`;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S8_Head', suspended: true } });
+  ok('(S8_Head suspended)', r.status === 200, r.data.error);
+  r = await call(usersApi, '/api/users?do=user&username=S8_Head', { method: 'DELETE', as: 'admin' });
+  ok('a suspended account is deleted', r.status === 200, r.data.error);
+  ok('...its signature delegations go with it, both ways',
+    (await sql`SELECT count(*)::int AS n FROM signature_delegates WHERE owner = 'S8_Head' OR delegate = 'S8_Head'`)[0].n === 0);
+  ok('...and its oversight seat',
+    (await sql`SELECT count(*)::int AS n FROM pres_oversight WHERE username = 'S8_Head'`)[0].n === 0);
+  ok('...and the name is retired, lower-case',
+    (await sql`SELECT count(*)::int AS n FROM retired_usernames WHERE name = 's8_head'`)[0].n === 1);
+
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Mem', newUsername: 's8_HEAD' } });
+  ok('an admin cannot rename somebody to a retired name (any case)', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin',
+    body: { username: 'S8_Head', nickname: 'x', email: 'fresh.s8@sec8.test', access: 'inner', departments: ['content'] } });
+  ok('...nor add a new account under it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=rename-verify', { method: 'POST', as: 'S8_Mem', body: { newUsername: 'S8_Head', code: '000000' } });
+  ok('...and a member cannot rename themselves to it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=register', { method: 'POST', body: {
+    username: 'S8_Head', password: 'newbiePw11', nickname: 'n', fullName: 'n n', position: 'p',
+    email: 'reg.s8@sec8.test', department: 'content', unit: '' } });
+  ok('...nor register with it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Mem', newUsername: 'S8_Member' } });
+  ok('a free name still works', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Member', newUsername: 'S8_Mem' } });
+  ok('...and renaming away does not retire the old name', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+
+  // ---- (b) co-admins and other co-admins' secretaries ---------------------
+  const s8Sec = (principal, assistant) => ({ principal, assistant, roleLabel: 'เลขา', scopes: { tasks: true, notify: true } });
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'S8_CoA', body: s8Sec('S8_CoB', 'S8_Mem') });
+  ok('a co-admin cannot make somebody another co-admin’s secretary', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'S8_CoA', body: s8Sec('S8_CoA', 'S8_Mem') });
+  ok('...but sets their own', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'admin', body: s8Sec('S8_CoB', 'S8_Mem') });
+  ok('...and an admin sets anybody’s', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  await sql`DELETE FROM user_assistants WHERE assistant = 'S8_Mem'`;
+
+  // ---- (c) changing the verified email needs the password -----------------
+  process.env.RESEND_API_KEY = 're_test_key';
+  await sql`DELETE FROM email_otps`;
+  mailSent.length = 0;
+  r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test' } });
+  ok('a session alone cannot start an email change', r.status === 403 && r.data.error === 'WRONG_PASSWORD' && mailSent.length === 0, JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test', password: 'sec8Pass123' } });
+  ok('...with the password it does', r.status === 200 && mailSent.at(-1)?.to[0] === 'other.s8@sec8.test', JSON.stringify(r.data));
+  const s8Code = /\b(\d{6})\b/.exec(mailSent.at(-1)?.text || '')?.[1];
+  r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test', code: s8Code } });
+  ok('...and once proved, the old address is told', r.status === 200 && mailSent.at(-1)?.to[0] === 's8_mem@sec8.test'
+    && /ot\*+@sec8\.test/.test(mailSent.at(-1)?.text || '') && !/other\.s8/.test(mailSent.at(-1)?.html || ''), JSON.stringify(mailSent.at(-1)));
+  delete process.env.RESEND_API_KEY;
+
+  // ---- (d) the last admin, whatever the route ----------------------------
+  const otherAdmins = await sql`
+    SELECT username FROM users WHERE access = 'admin' AND active AND NOT suspended
+      AND username NOT IN ('S8_AdmA', 'S8_AdmB')`;
+  const others = otherAdmins.map((x) => x.username);
+  await sql`UPDATE users SET suspended = true WHERE username = ANY(${others})`;
+  const [sa, sb] = await Promise.all([
+    call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'S8_AdmA', body: { username: 'S8_AdmB', suspended: true } }),
+    call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'S8_AdmB', body: { username: 'S8_AdmA', suspended: true } }),
+  ]);
+  const working = (await sql`SELECT username FROM users WHERE access = 'admin' AND active AND NOT suspended`).map((x) => x.username);
+  ok('two admins suspending each other at once leave one admin working',
+    working.length === 1 && [sa, sb].filter((x) => x.status === 200).length <= 1, JSON.stringify([sa.status, sa.data.error, sb.status, sb.data.error, working]));
+  const survivor = working[0];
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: survivor, body: { username: survivor, suspended: true } });
+  ok('the last admin cannot suspend themselves', r.status === 400 && r.data.error === 'LAST_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: survivor, body: { username: survivor, access: 'coadmin' } });
+  ok('...nor demote themselves', r.status === 400 && r.data.error === 'LAST_ADMIN', JSON.stringify(r.data));
+  ok('...and is still an admin', (await sql`SELECT access FROM users WHERE username = ${survivor}`)[0]?.access === 'admin');
+  await sql`UPDATE users SET suspended = false WHERE username = ANY(${others})`;
+
+  // ---- (e) only an admin connects the archive -----------------------------
+  const s8Res = await authApi(makeRequest('/api/auth?do=drive-start', { as: 'S8_CoA' }));
+  ok('a co-admin cannot start connecting the Drive archive', /drive=notallowed/.test(s8Res.headers.get('location') || ''), s8Res.headers.get('location'));
+  const s8Adm = await authApi(makeRequest('/api/auth?do=drive-start', { as: 'admin' }));
+  ok('...an admin can', !/notallowed|signin/.test(s8Adm.headers.get('location') || ''), s8Adm.headers.get('location'));
+  r = await call(usersApi, '/api/users?do=drive-unlink', { method: 'POST', as: 'S8_CoA' });
+  ok('...nor disconnect it', r.status === 403 && r.data.error === 'ONLY_ADMIN_LINKS_DRIVE', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=health', { as: 'S8_CoA' });
+  ok('the health page offers a co-admin no connect button, but still the sweep',
+    r.status === 200 && r.data.driveMayConnect === false && r.data.driveMaySweep === true, JSON.stringify([r.status, r.data.driveMayConnect]));
+  r = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+  ok('...and an admin both', r.data.driveMayConnect === true && r.data.driveMaySweep === true);
+
+  for (const [u] of s8Users) await sql`DELETE FROM users WHERE username = ${u}`;
+  await sql`DELETE FROM retired_usernames WHERE name = 's8_head'`;
+}
+
+head('SEC-9. Calendar privacy: clashes, the everything feed, and exports nobody can booby-trap');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { toCsv, parseCsv, unFormula } = await import('../lib/calcsv.js');
+  const { buildIcs } = await import('../lib/ics.js');
+  const { DEPARTMENTS: DEPTS } = await import('../lib/departments.js');
+  const farDept = DEPTS.find((d) => d.key !== 'content' && !d.hidden && !d.parent && d.key !== 'exec').key;
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('sec9Pass123');
+  await sql`
+    INSERT INTO users (username, nickname, display_name, access, department, is_head, active, password_hash, password_salt)
+    VALUES ('Sec9Mem_Con', 'Sec9', 'Sec9Mem_Con', 'inner', 'content', false, true, ${pwHash}, ${pwSalt})
+    ON CONFLICT (username) DO UPDATE SET department = 'content', access = 'inner', active = true, suspended = false,
+      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt`;
+  await sql`INSERT INTO user_departments (username, department) VALUES ('Sec9Mem_Con', 'content') ON CONFLICT DO NOTHING`;
+  await sql`DELETE FROM login_attempts`;
+  r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'Sec9Mem_Con', password: 'sec9Pass123' }, remember: 'sec9mem' });
+  ok('(Sec9Mem_Con signed in)', r.status === 200, r.data.error);
+
+  const D = '2027-02-10';
+  // The chair's day: a private meeting, an event only they are on, a task in
+  // another ฝ่าย, and a day away with a reason that is nobody else's business.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 private meeting', meetsOn: D, meetsAt: '10:00', endsAt: '11:00', people: ['Jade_Pres'] } });
+  const s9Mtg = r.data.id || r.data.meeting?.id;
+  ok('(the chair has a private meeting)', r.status === 201 && Boolean(s9Mtg), JSON.stringify(r.data).slice(0, 80));
+  r = await call(eventsApi, '/api/events', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 private event', startsOn: D, startsAt: '10:00', endsAt: '11:00', allDay: false,
+            people: ['Jade_Pres'], notify: [] } });
+  const s9Ev = r.data.event?.id;
+  ok('(…an event only they are on)', Boolean(s9Ev), JSON.stringify(r.data).slice(0, 80));
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 secret president task', description: 'SEC9 confidential detail', dueDate: D, dueTime: '10:30',
+            department: farDept, assignees: ['Jade_Pres'], notify: [] } });
+  const s9Task = r.data.task?.id;
+  ok('(…a task in another ฝ่าย)', r.status === 201 && Boolean(s9Task), JSON.stringify(r.data).slice(0, 80));
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 task for the member', dueDate: D, dueTime: '10:00', department: farDept,
+            assignees: ['Sec9Mem_Con'], notify: [] } });
+  const s9MemTask = r.data.task?.id;
+  r = await call(usersApi, '/api/users?do=block', { method: 'POST', as: 'admin',
+    body: { fromOn: D, toOn: D, fromAt: '09:00', toAt: '12:00', reason: 'SEC9 ลาป่วย' } });
+  ok('(…and a day away with a reason)', r.status === 200, JSON.stringify(r.data).slice(0, 80));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'sec9mem',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const memView = JSON.stringify(r.data);
+  const memClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  ok('a member asking about the chair is told the chair is busy',
+    r.status === 200 && memClashes.filter((c) => c.kind === 'busy').length >= 3, memView.slice(0, 200));
+  ok('...but not what with: no titles, codes, ids or who set it',
+    !memView.includes('SEC9') && memClashes.every((c) => c.kind !== 'booked' && !c.title && !c.id && !c.code && !c.createdBy),
+    memView.slice(0, 200));
+  ok('...each busy stretch still carries its hours',
+    memClashes.filter((c) => c.kind === 'busy').every((c) => c.at && c.to), memView.slice(0, 200));
+  const memAway = memClashes.find((c) => c.kind === 'away');
+  ok('...and the day away shows its dates but not its reason',
+    Boolean(memAway) && memAway.reason === '' && memAway.from === D, JSON.stringify(memAway));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'sec9mem',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Sec9Mem_Con'] } });
+  const ownBooked = (r.data.clashes[0] || { clashes: [] }).clashes.find((c) => c.kind === 'booked');
+  ok('what the member may open themselves is still named in full',
+    ownBooked && ownBooked.title === 'SEC9 task for the member' && ownBooked.id === s9MemTask, JSON.stringify(r.data).slice(0, 200));
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'admin',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const adminClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  const titles = adminClashes.filter((c) => c.kind === 'booked').map((c) => c.title);
+  ok('the chair checking their own day sees every booking by name',
+    ['SEC9 private meeting', 'SEC9 private event', 'SEC9 secret president task'].every((x) => titles.includes(x)),
+    titles.join(' | '));
+  ok('...and their own reason', adminClashes.find((c) => c.kind === 'away')?.reason === 'SEC9 ลาป่วย');
+
+  r = await call(usersApi, '/api/users?do=clashes', { method: 'POST', as: 'editor',
+    body: { on: D, at: '10:00', to: '11:00', people: ['Jade_Pres'] } });
+  const edClashes = (r.data.clashes[0] || { clashes: [] }).clashes;
+  ok('an editor sees the task (editors see the whole fair) but not the private meeting',
+    edClashes.some((c) => c.kind === 'booked' && c.id === s9Task) &&
+    !edClashes.some((c) => c.kind === 'booked' && c.id === s9Mtg) &&
+    edClashes.some((c) => c.kind === 'busy'), JSON.stringify(edClashes).slice(0, 200));
+  ok('...nor the chair’s reason', edClashes.find((c) => c.kind === 'away')?.reason === '');
+
+  // ---- the everything feed ----
+  await call(usersApi, '/api/users?do=calendar-token', { method: 'POST', as: 'sec9mem' });
+  const [{ calendar_token: memToken }] = await sql`SELECT calendar_token FROM users WHERE username = 'Sec9Mem_Con'`;
+  const s9Feed = async (token, scope) => (await (await calApi(makeRequest(`/api/calendar?token=${token}&scope=${scope}`))).text())
+    .replace(/\r\n /g, '');
+  let body9 = await s9Feed(memToken, 'all');
+  ok('a member’s everything feed no longer carries other ฝ่าย’s tasks',
+    body9.includes('BEGIN:VCALENDAR') && !body9.includes('SEC9 secret president task') && !body9.includes('SEC9 confidential'),
+    body9.slice(0, 120));
+  ok('...nor a meeting or event they are not on',
+    !body9.includes('SEC9 private meeting') && !body9.includes('SEC9 private event'));
+  ok('...while their own task is still there', body9.includes('SEC9 task for the member'));
+  body9 = await s9Feed(memToken, 'mine');
+  ok('the personal feed is unchanged: their own task is in it', body9.includes('SEC9 task for the member'));
+  body9 = await s9Feed(feedToken, 'all');
+  ok('an editor’s everything feed still has the whole fair', body9.includes('SEC9 secret president task'));
+
+  // A schedule-only assistant opening the chair's everything feed: the
+  // chair's own deadlines yes, the rest of the fair (which the chair sees) no.
+  r = await call(tasksApi, '/api/tasks', { method: 'POST', as: 'admin',
+    body: { title: 'SEC9 other dept task', dueDate: D, department: farDept, assignees: ['Ploy_StaffCon'], notify: [] } });
+  const s9Other = r.data.task?.id;
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'admin',
+    body: { assistant: 'Sec9Mem_Con', scopes: { schedule: true, tasks: false, meetings: false, documents: false,
+      briefs: false, mail: false, viewAll: false, notify: false } } });
+  ok('(the member becomes the chair’s schedule assistant)', r.status === 200 || r.status === 201, JSON.stringify(r.data).slice(0, 120));
+  body9 = await s9Feed(memToken, 'all&for=Jade_Pres');
+  ok('an assistant opening the chair’s everything feed gets the chair’s own deadlines',
+    body9.includes('BEGIN:VCALENDAR') && body9.includes('SEC9 secret president task'), body9.slice(0, 160));
+  ok('...but not the rest of the fair the chair can see', !body9.includes('SEC9 other dept task'));
+  await sql`DELETE FROM user_assistants WHERE principal = 'Jade_Pres' AND assistant = 'Sec9Mem_Con'`;
+  await sql`DELETE FROM tasks WHERE id = ${s9Other}`;
+
+  // ---- .csv cells that would run as formulas ----
+  const cells = ['=HYPERLINK("http://e.example","x")', '+1', '-2', '@SUM(A1)', '\tx', 'plain', "'=already", "it's"];
+  const back = parseCsv(toCsv([cells]))[0];
+  ok('a cell that starts like a formula goes out as text, with a leading apostrophe',
+    back[0] === `'${cells[0]}` && back[1] === "'+1" && back[2] === "'-2" && back[3] === "'@SUM(A1)" && back[4] === "'\tx",
+    JSON.stringify(back));
+  ok('...an ordinary cell is left alone', back[5] === 'plain' && back[7] === "it's", JSON.stringify(back));
+  ok('...and reading it back takes exactly that apostrophe off',
+    JSON.stringify(back.map(unFormula)) === JSON.stringify(cells), JSON.stringify(back.map(unFormula)));
+
+  const trap = '=HYPERLINK("http://e.example/x","SEC9 click")';
+  const trapCsv = toCsv([['title', 'date', 'start', 'end', 'kind'], [trap, '2027-02-11', '09:00', '10:00', 'personal']]);
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'sec9mem', body: { csv: trapCsv } });
+  ok('importing a neutralised cell stores what was typed', r.status === 200 && r.data.added === 1, JSON.stringify(r.data));
+  const [stored] = await sql`SELECT title FROM appointments WHERE owner = 'Sec9Mem_Con' AND title LIKE '%SEC9 click%'`;
+  ok('...without the apostrophe', stored && stored.title === trap, stored && stored.title);
+  const exp9 = await calApi(makeRequest('/api/calendar?do=csv-export&from=2027-02-01&to=2027-02-28', { as: 'sec9mem' }));
+  const expText = await exp9.text();
+  const expRow = parseCsv(expText).find((row) => String(row[0]).includes('SEC9 click'));
+  ok('the export of that title starts with an apostrophe, not =', expRow && expRow[0] === `'${trap}`, JSON.stringify(expRow));
+  r = await call(calApi, '/api/calendar?do=csv-import', { method: 'POST', as: 'sec9mem', body: { csv: expText, dryRun: true } });
+  ok('...and re-importing the export finds it already there', r.data.exists >= 1 && r.data.added === 0, JSON.stringify(r.data).slice(0, 200));
+
+  // ---- a bare CR in a title must not start a line of its own ----
+  const ics = buildIcs([{ id: 'sec9x', title: 'a\rEND:VEVENT\rBEGIN:VEVENT\rSUMMARY:evil', description: 'b\r\nc\nd\u0007',
+    dueDate: '2027-02-12', dueTime: null, status: 'todo', assignees: [] }], 'SEC9', (u) => u, [],
+  [{ id: 'm9', title: 't', meetsOn: '2027-02-12', meetsAt: '10:00', endsAt: '11:00', people: [],
+     guests: [{ email: 'g@example.com', name: 'Evil:x;ROLE=CHAIR"' }] }]);
+  const icsLines = ics.replace(/\r\n /g, '').split(/\r\n|\r|\n/);
+  ok('a CR in a title cannot open a new VEVENT in somebody’s feed',
+    icsLines.filter((l) => l === 'BEGIN:VEVENT').length === 2 && !icsLines.includes('SUMMARY:evil'),
+    icsLines.filter((l) => /VEVENT|SUMMARY/.test(l)).join(' | '));
+  ok('...nor does any other control character survive', !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(ics));
+  ok('a guest’s name is a quoted parameter, so a colon or semicolon in it cannot add one',
+    icsLines.some((l) => l.startsWith('ATTENDEE;CN="Evil:x;ROLE=CHAIR";CUTYPE')), icsLines.filter((l) => l.startsWith('ATTENDEE')).join(' | '));
+
+  await sql`DELETE FROM tasks WHERE id IN (${s9Task}, ${s9MemTask})`;
+  await sql`DELETE FROM events WHERE id = ${s9Ev}`;
+  await sql`DELETE FROM meetings WHERE id = ${s9Mtg}`;
+  await sql`DELETE FROM user_blocks WHERE username = 'Jade_Pres' AND reason = 'SEC9 ลาป่วย'`;
+  await sql`DELETE FROM appointments WHERE owner = 'Sec9Mem_Con'`;
+}
+
+// ===========================================================================
+head('SEC-10. Bookings, nudges, ordinary agendas, meeting visibility, late replies and LINE');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash: pwHash, salt: pwSalt } = await hashPassword('sec10pass99');
+  for (const [u, dept, access] of [
+    ['U10Host', 'secretariat', 'editor'],
+    ['U10Booker', 'content', 'inner'],
+    ['U10Asst', 'oper1', 'inner'],
+    ['U10View', 'oper1', 'inner'],
+  ]) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${access}, ${dept}, true, ${pwHash}, ${pwSalt}, now())
+      ON CONFLICT (username) DO UPDATE SET department = EXCLUDED.department, access = EXCLUDED.access,
+        active = true, suspended = false, office_approval = false, password_hash = EXCLUDED.password_hash,
+        password_salt = EXCLUDED.password_salt, email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'sec10pass99' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+  await sql`DELETE FROM user_assistants WHERE principal = 'U10Host'`;
+  await sql`INSERT INTO user_assistants (principal, assistant, scopes, active, created_by)
+            VALUES ('U10Host', 'U10Asst', ${JSON.stringify({ schedule: true, tasks: true })}::jsonb, true, 'Jade_Pres'),
+                   ('U10Host', 'U10View', ${JSON.stringify({ viewAll: true })}::jsonb, true, 'Jade_Pres')`;
+
+  // (a) A booker cannot move the host's appointment through their mirror row.
+  const day = addDaysIsoTest(todayIsoForTest(), 4);
+  const wd = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][new Date(`${day}T12:00:00Z`).getUTCDay()];
+  r = await call(calApi, '/api/calendar?do=office', { method: 'PUT', as: 'U10Host',
+    body: { windows: [{ day: wd, from: '09:00', to: '12:00', slot: 30, place: 'ห้อง 10' }] } });
+  ok('(the host opens office hours)', r.status === 200, JSON.stringify(r.data));
+  r = await call(calApi, '/api/calendar?do=book', { method: 'POST', as: 'U10Booker', body: { host: 'U10Host', on: day, at: '09:00', note: 'ขอคุย' } });
+  ok('(a direct booking is made)', r.status === 201 && r.data.bookingId, JSON.stringify(r.data));
+  const bk = r.data.bookingId;
+  const rowOf = async (owner) => (await sql`SELECT * FROM appointments WHERE booking_id = ${bk} AND owner = ${owner}`)[0];
+  const mirror = await rowOf('U10Booker');
+  const hostRow = await rowOf('U10Host');
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker',
+    body: { id: mirror.id, title: mirror.title, on: day, at: '19:00', to: '23:00', place: 'บ้านฉัน', note: '' } });
+  ok('the booker cannot move a booking through their own copy', r.status === 403 && r.data.error === 'BOOKING_HOST_ONLY', JSON.stringify(r.data));
+  let hostNow = await rowOf('U10Host');
+  ok('...and the host\'s appointment stays where it was',
+    new Date(hostNow.starts_at).getTime() === new Date(hostRow.starts_at).getTime() && hostNow.place === hostRow.place);
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker',
+    body: { id: mirror.id, title: 'นัดของฉัน', on: day, at: '09:00', to: '09:30', place: mirror.place, note: mirror.note } });
+  ok('...but may relabel their own copy', r.status === 200 && r.data.appointment?.title === 'นัดของฉัน', JSON.stringify(r.data));
+  ok('...which leaves the host\'s title alone', (await rowOf('U10Host')).title === hostRow.title);
+  r = await call(calApi, `/api/calendar?do=schedule&from=${day}&to=${day}`, { as: 'U10Booker' });
+  ok('the schedule tells the booker\'s page who hosts the booking',
+    (r.data.appointments || []).some((a) => a.id === mirror.id && a.host === 'U10Host'), JSON.stringify(r.data.appointments));
+  r = await call(calApi, `/api/calendar?do=schedule&from=${day}&to=${day}`, { as: 'U10Host' });
+  ok('...and the host\'s page that it is theirs',
+    (r.data.appointments || []).some((a) => a.id === hostRow.id && a.host === 'U10Host'), JSON.stringify(r.data.appointments));
+  await sql`DELETE FROM notifications WHERE username = 'U10Booker'`;
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Host',
+    body: { id: hostRow.id, on: day, at: '10:00', to: '10:30' } });
+  ok('the host can still move it', r.status === 200, JSON.stringify(r.data));
+  hostNow = await rowOf('U10Host');
+  ok('...and the booker\'s copy moves with it',
+    new Date((await rowOf('U10Booker')).starts_at).getTime() === new Date(hostNow.starts_at).getTime()
+    && new Date(hostNow.starts_at).getTime() !== new Date(hostRow.starts_at).getTime());
+  ok('...and the booker is told', (await sql`SELECT count(*)::int AS n FROM notifications WHERE username = 'U10Booker' AND title LIKE 'เปลี่ยนเวลานัดหมาย%'`)[0].n === 1);
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Asst',
+    body: { id: hostRow.id, on: day, at: '10:30', to: '11:00' } });
+  ok('the host\'s schedule assistant can move it too', r.status === 200, JSON.stringify(r.data));
+
+  // Through an approved request: the request row follows only the host's moves.
+  await sql`UPDATE users SET office_approval = true WHERE username = 'U10Host'`;
+  r = await call(calApi, '/api/calendar?do=book', { method: 'POST', as: 'U10Booker', body: { host: 'U10Host', on: day, at: '11:30', note: 'ขออีกนัด' } });
+  const reqId = r.data.request?.id;
+  r = await call(calApi, '/api/calendar?do=booking-decide', { method: 'POST', as: 'U10Host', body: { id: reqId, action: 'approve' } });
+  ok('(the host approves a request)', r.status === 200 && r.data.appointmentId, JSON.stringify(r.data));
+  const hostAppt2 = r.data.appointmentId;
+  const [mirror2] = await sql`SELECT a.* FROM appointments a JOIN appointments h ON h.booking_id = a.booking_id
+                              WHERE h.id = ${hostAppt2} AND a.owner = 'U10Booker'`;
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Booker', body: { id: mirror2.id, at: '08:00', to: '08:30' } });
+  ok('an approved booking cannot be moved by the booker either', r.status === 403 && r.data.error === 'BOOKING_HOST_ONLY', JSON.stringify(r.data));
+  ok('...and the approved request keeps its time', (await sql`SELECT at FROM booking_requests WHERE id = ${reqId}`)[0].at === '11:30');
+  r = await call(calApi, '/api/calendar?do=appt', { method: 'PATCH', as: 'U10Host', body: { id: hostAppt2, at: '11:00', to: '11:30' } });
+  ok('the host moving it updates the approved request', r.status === 200 &&
+    (await sql`SELECT at FROM booking_requests WHERE id = ${reqId}`)[0].at === '11:00', JSON.stringify(r.data));
+  await sql`UPDATE users SET office_approval = false WHERE username = 'U10Host'`;
+
+  // (b) A nudge goes out in someone's name only if the sender assists them on tasks.
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_nudge'`;
+  await sql`INSERT INTO tasks (id, title, created_by, on_behalf_of, department) VALUES ('t_sec10_nudge', 'SEC10 งานทวง', 'U10Asst', 'U10Host', 'oper1')`;
+  await sql`INSERT INTO task_people (task_id, username, via) VALUES ('t_sec10_nudge', 'U10Booker', 'named') ON CONFLICT DO NOTHING`;
+  const nudgeAs = async (who, body) => {
+    await sql`DELETE FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+    const res = await call(tasksApi, '/api/tasks?do=nudge', { method: 'POST', as: who, body: { id: 't_sec10_nudge', message: 'ทวง', ...body } });
+    const [row] = await sql`SELECT principal FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+    return { status: res.status, error: res.data.error, principal: row?.principal };
+  };
+  let n = await nudgeAs('admin', {});
+  ok('an admin nudging a task made for someone else nudges in their own name', n.status === 200 && n.principal === 'Jade_Pres', JSON.stringify(n));
+  n = await nudgeAs('admin', { onBehalfOf: 'U10Host' });
+  ok('...even when they ask for the principal\'s name', n.principal === 'Jade_Pres', JSON.stringify(n));
+  n = await nudgeAs('U10View', {});
+  ok('a view-only assistant nudges in their own name', n.status === 200 && n.principal === 'U10View', JSON.stringify(n));
+  n = await nudgeAs('U10Asst', { onBehalfOf: 'U10Host' });
+  ok('a tasks assistant may nudge in their principal\'s name', n.status === 200 && n.principal === 'U10Host', JSON.stringify(n));
+  n = await nudgeAs('U10Asst', {});
+  ok('...which is also the default on a task made for that principal', n.principal === 'U10Host', JSON.stringify(n));
+  await sql`DELETE FROM task_nudges WHERE task_id = 't_sec10_nudge'`;
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_nudge'`;
+
+  // (c) An approved item on an ordinary agenda is no longer the proposer's to change.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'U10Host',
+    body: { title: 'SEC10 ประชุมสามัญ', meetsOn: '2027-03-12', meetsAt: '18:00', kind: 'ordinary', template: 'blank',
+            people: ['U10Host', 'U10Booker'] } });
+  const ordMtg = r.data.id || r.data.meeting?.id;
+  ok('(an ordinary meeting is created)', Boolean(ordMtg), JSON.stringify(r.data));
+  await sql`INSERT INTO meeting_agenda (id, meeting_id, slot, title, minutes, proposed_by, review_state, review_dept, proposed_at)
+            VALUES ('ag_s10_ok', ${ordMtg}, 1, 'SEC10 อนุมัติแล้ว', 5, 'U10Booker', 'approved', 'content', now()),
+                   ('ag_s10_wait', ${ordMtg}, 2, 'SEC10 รอ', 5, 'U10Booker', 'pending', 'content', now())`;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_ok', title: 'SEC10 แก้หลังอนุมัติ' } });
+  ok('the proposer cannot reword an approved item', r.status === 403 && r.data.error === 'ITEM_ALREADY_REVIEWED', JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_ok', slot: 2 } });
+  ok('...nor move it', r.status === 403 && r.data.error === 'ITEM_ALREADY_REVIEWED', JSON.stringify(r.data));
+  ok('...and it still reads as approved', (await sql`SELECT title FROM meeting_agenda WHERE id = 'ag_s10_ok'`)[0].title === 'SEC10 อนุมัติแล้ว');
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_wait', title: 'SEC10 รอ (แก้)' } });
+  ok('a pending proposal can still be tidied before the deadline', r.status === 200, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Host', body: { id: 'ag_s10_ok', slot: 2 } });
+  ok('whoever runs the meeting can still reorder it', r.status === 200, JSON.stringify(r.data));
+  await sql`UPDATE meetings SET meets_on = ${addDaysIsoTest(todayIsoForTest(), 1)} WHERE id = ${ordMtg}`;
+  r = await call(eventsApi, '/api/events?do=agenda', { method: 'PATCH', as: 'U10Booker', body: { id: 'ag_s10_wait', title: 'SEC10 สายไป' } });
+  ok('after proposals close a pending one is frozen too', r.status === 400 && r.data.error === 'PROPOSALS_CLOSED', JSON.stringify(r.data));
+  await sql`DELETE FROM meeting_agenda WHERE meeting_id = ${ordMtg}`;
+  await sql`DELETE FROM meetings WHERE id = ${ordMtg}`;
+
+  // (d) Chair notes and action items need a meeting the person can see.
+  r = await call(eventsApi, '/api/events?do=meeting', { method: 'POST', as: 'U10Host',
+    body: { title: 'SEC10 ลับเฉพาะ', meetsOn: addDaysIsoTest(todayIsoForTest(), 6), meetsAt: '10:00', template: 'blank', people: ['U10Host'] } });
+  const secretMtg = r.data.id || r.data.meeting?.id;
+  ok('(a private meeting is created)', Boolean(secretMtg), JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=mtgaction', { method: 'POST', as: 'U10Booker', body: { meetingId: secretMtg, title: 'แอบดู' } });
+  ok('an action item on a meeting you cannot see is refused like a missing one', r.status === 404 && r.data.error === 'NO_SUCH_MEETING', JSON.stringify(r.data));
+  r = await call(eventsApi, `/api/events?do=mtgaction&id=${secretMtg}`, { as: 'U10Booker' });
+  ok('...listing them too', r.status === 404, JSON.stringify(r.data));
+  r = await call(eventsApi, `/api/events?do=mtgnote&id=${secretMtg}`, { as: 'U10Booker' });
+  ok('...and a chair note', r.status === 404, JSON.stringify(r.data));
+  await sql`INSERT INTO meeting_action_items (id, meeting_id, principal, title, created_by)
+            VALUES ('ma_s10', ${secretMtg}, 'U10Booker', 'แอบแปลง', 'U10Booker')`;
+  r = await call(eventsApi, '/api/events?do=mtgaction-convert', { method: 'POST', as: 'U10Booker', body: { id: 'ma_s10' } });
+  ok('...and converting one does not leak the meeting into a task', r.status === 404 &&
+    (await sql`SELECT count(*)::int AS n FROM tasks WHERE description LIKE '%SEC10 ลับเฉพาะ%'`)[0].n === 0, JSON.stringify(r.data));
+  r = await call(eventsApi, '/api/events?do=mtgaction', { method: 'POST', as: 'U10Host', body: { meetingId: secretMtg, title: 'งานจริง' } });
+  ok('the organiser still adds action items', r.status === 201, JSON.stringify(r.data));
+  await sql`DELETE FROM meeting_action_items WHERE meeting_id = ${secretMtg}`;
+  await sql`DELETE FROM meetings WHERE id = ${secretMtg}`;
+
+  // (e) A late reply to a standing invitation adds nobody.
+  await sql`INSERT INTO meetings (id, title, meets_on, meets_at, created_by, circles)
+            VALUES ('m_s10_past', 'SEC10 ผ่านไปแล้ว', ${addDaysIsoTest(todayIsoForTest(), -2)}, '10:00', 'U10Host', 'everyone')`;
+  r = await call(eventsApi, '/api/events?do=reply', { method: 'POST', as: 'U10Booker', body: { kind: 'meeting', id: 'm_s10_past', reply: 'accepted' } });
+  ok('a late reply is refused', r.status === 400 && r.data.error === 'TOO_LATE_TO_REPLY', JSON.stringify(r.data));
+  ok('...and does not add the person to the meeting',
+    (await sql`SELECT count(*)::int AS n FROM meeting_people WHERE meeting_id = 'm_s10_past'`)[0].n === 0);
+  await sql`DELETE FROM meetings WHERE id = 'm_s10_past'`;
+
+  // (g) LINE link codes: ten wrong guesses an hour per LINE account.
+  const guesser = 'Usec10guess';
+  await sql`DELETE FROM ext_rate_limits WHERE ip = ${'line:' + guesser}`;
+  r = await call(lineApi, '/api/line?do=code', { method: 'POST', as: 'U10Asst' });
+  const realCode = r.data.code;
+  ok('(a link code is issued)', Boolean(realCode), JSON.stringify(r.data));
+  for (let i = 0; i < 10; i += 1) await lineApi(lineHook(sayToBot(guesser, `ZZ${String(i).padStart(4, '0')}`)));
+  ok('wrong codes are refused', lastReply().includes('ไม่ถูกต้องหรือหมดอายุ'), lastReply().slice(0, 40));
+  await lineApi(lineHook(sayToBot(guesser, realCode)));
+  ok('after ten misses even the right code waits', lastReply().includes('หลายครั้งเกินไป'), lastReply().slice(0, 40));
+  ok('...and nothing was linked', (await sql`SELECT count(*)::int AS n FROM line_links WHERE line_user_id = ${guesser}`)[0].n === 0);
+  await sql`DELETE FROM ext_rate_limits WHERE ip = ${'line:' + guesser}`;
+  await lineApi(lineHook(sayToBot(guesser, realCode)));
+  ok('once the hour has passed the code links', lastReply().includes('เชื่อมต่อเรียบร้อย'), lastReply().slice(0, 40));
+  ok('...and a right code does not wipe the count of tries',
+    (await sql`SELECT count(*)::int AS n FROM ext_rate_limits WHERE ip = ${'line:' + guesser} AND bucket = 'line-link'`)[0].n === 1);
+
+  // (f) #task-status keeps done_at in step, as the web does.
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_line'`;
+  await sql`INSERT INTO tasks (id, title, created_by, department) VALUES ('t_sec10_line', 'SEC10 งานผ่าน LINE', 'U10Asst', 'oper1')`;
+  await sql`INSERT INTO task_people (task_id, username, via) VALUES ('t_sec10_line', 'U10Asst', 'named') ON CONFLICT DO NOTHING`;
+  await lineApi(lineHook(sayToBot(guesser, '#task-status t_sec10_line done')));
+  let [lt] = await sql`SELECT status, done_at FROM tasks WHERE id = 't_sec10_line'`;
+  ok('marking a task done from LINE stamps done_at', lt.status === 'done' && lt.done_at !== null, JSON.stringify(lt) + ' ' + lastReply().slice(0, 40));
+  await lineApi(lineHook(sayToBot(guesser, '#task-status t_sec10_line doing')));
+  [lt] = await sql`SELECT status, done_at FROM tasks WHERE id = 't_sec10_line'`;
+  ok('...and moving it back clears it', lt.status === 'doing' && lt.done_at === null, JSON.stringify(lt));
+  await sql`DELETE FROM tasks WHERE id = 't_sec10_line'`;
+  await sql`DELETE FROM line_links WHERE line_user_id = ${guesser}`;
+  await sql`DELETE FROM user_assistants WHERE principal = 'U10Host'`;
+  await sql`DELETE FROM appointments WHERE owner IN ('U10Host', 'U10Booker')`;
+  await sql`DELETE FROM booking_requests WHERE host = 'U10Host'`;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);

@@ -429,6 +429,23 @@ function fromPostback(data, params = {}) {
   return '';
 }
 
+/**
+ * A status change from LINE, kept in step with the web's: done_at is stamped
+ * on arriving at done and cleared on leaving it, so the dashboards that count
+ * finished work agree whichever way the task was moved.
+ */
+async function setTaskStatus(sql, id, status) {
+  await sql`
+    UPDATE tasks SET
+      done_at = CASE
+        WHEN ${status === 'done'} THEN (CASE WHEN status = 'done' THEN COALESCE(done_at, now()) ELSE now() END)
+        WHEN status = 'done' THEN NULL
+        ELSE done_at END,
+      status = ${status},
+      updated_at = now()
+    WHERE id = ${id}`;
+}
+
 const WELCOME = [
   'สวัสดีค่ะ นี่คือบอทติดตามงานจุฬาฯแฟร์',
   '',
@@ -443,12 +460,28 @@ const backAgain = (username) => `ยินดีต้อนรับกลั�
  * Someone the bot does not recognise.
  *
  * The only thing an unlinked person can do is present a code, so this is the
- * whole of their conversation. The code is consumed on use and cannot be tried
- * repeatedly, and a wrong one says nothing about whether it exists.
+ * whole of their conversation. The code is consumed on use, a wrong one says
+ * nothing about whether it exists, and one LINE account gets LINK_MAX_TRIES
+ * tries an hour — six characters are too few to leave open to guessing. Every
+ * try counts, a right one included, so linking a code of your own (and
+ * unlinking again) never buys more guesses; the try is written before it is
+ * counted, so a burst of simultaneous messages cannot all slip under the
+ * limit. Tries live in ext_rate_limits, which the hourly cron already trims.
  */
+const LINK_MAX_TRIES = 10;
+
 async function tryLinking(sql, lineUserId, body, event) {
   const command = readCommand(body);
   if (command.name !== 'code') return text(WELCOME);
+
+  const bucketKey = `line:${String(lineUserId || '').slice(0, 59)}`;
+  await sql`INSERT INTO ext_rate_limits (ip, bucket) VALUES (${bucketKey}, 'line-link')`;
+  const [{ tries }] = await sql`
+    SELECT count(*)::int AS tries FROM ext_rate_limits
+    WHERE ip = ${bucketKey} AND bucket = 'line-link' AND hit_at > now() - interval '1 hour'`;
+  if (tries > LINK_MAX_TRIES) {
+    return text('ใส่รหัสผิดหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่\nขอรหัสใหม่ได้ที่ เว็บ → โปรไฟล์ → เชื่อมต่อ LINE');
+  }
 
   await sql`DELETE FROM line_codes WHERE expires_at < now()`;
   const [found] = await sql`
@@ -456,7 +489,6 @@ async function tryLinking(sql, lineUserId, body, event) {
   if (!found) {
     return text('รหัสไม่ถูกต้องหรือหมดอายุแล้ว\nขอรหัสใหม่ได้ที่ เว็บ → โปรไฟล์ → เชื่อมต่อ LINE');
   }
-
   await sql`DELETE FROM line_codes WHERE code = ${command.rest}`;
 
   /**
@@ -1151,7 +1183,7 @@ async function cardAction(sql, me, lineUserId, typed, today) {
       return text(`ไม่มีสิทธิ์เปลี่ยนสถานะงาน "${task.title}" ค่ะ\nเปลี่ยนได้เฉพาะผู้ที่ถูกแท็ก ผู้สร้างงาน และแอดมิน`, MENU);
     }
     if (!TASK_STEPS.some((s) => s.key === b)) return text('ไม่รู้จักสถานะนี้ค่ะ', MENU);
-    await sql`UPDATE tasks SET status = ${b}, updated_at = now() WHERE id = ${task.id}`;
+    await setTaskStatus(sql, task.id, b);
     // The card comes back with the tracker moved on — the reply IS the proof
     // that it worked, rather than a line of text saying so.
     const fresh = (await assembled(sql)).find((t) => t.id === task.id);
@@ -1919,8 +1951,7 @@ async function setStatus(sql, me, lineUserId, command, today) {
     return text(`ไม่มีสิทธิ์เปลี่ยนสถานะงาน "${task.title}" ค่ะ\nเปลี่ยนได้เฉพาะผู้ที่ถูกแท็ก ผู้สร้างงาน และแอดมิน`);
   }
 
-  await sql`UPDATE tasks SET status = ${command.status}, updated_at = now()
-            WHERE id = ${task.id}`;
+  await setTaskStatus(sql, task.id, command.status);
   const label = { todo: 'ยังไม่เริ่ม', doing: 'กำลังทำ', review: 'รอตรวจ', feedback: 'ตรวจแล้ว', done: 'เสร็จแล้ว' };
   return text(`${task.title}\n→ ${label[command.status]}`, MENU);
 }
@@ -2265,7 +2296,7 @@ async function manageStep(sql, me, lineUserId, state, body) {
   const statusFor = { 'เสร็จแล้ว': 'done', 'กำลังทำ': 'doing', 'รอตรวจ': 'review' }[typed];
   if (statusFor) {
     if (!canSetStatus(me, task)) return text('ไม่มีสิทธิ์เปลี่ยนสถานะงานนี้ค่ะ', ['จบ']);
-    await sql`UPDATE tasks SET status = ${statusFor}, updated_at = now() WHERE id = ${task.id}`;
+    await setTaskStatus(sql, task.id, statusFor);
     await clearFlow(sql, lineUserId);
     const done = taskLink(task.id);
     return text([`${task.title}`, `→ ${typed}`, done ? '' : null, done].filter(Boolean).join('\n'),

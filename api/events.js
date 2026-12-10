@@ -113,9 +113,10 @@ export function inDeptCalendar(user, key) {
 }
 
 /**
- * Anybody in the ฝ่าย may put something on its calendar; changing or
- * removing somebody else's entry takes its ประธานฝ่าย (or anyone at Editor
- * and above in that ฝ่าย), a co-admin or an admin.
+ * Who may write on a ฝ่าย's calendar: its ประธานฝ่าย (or anyone at Editor
+ * and above in that ฝ่าย), a co-admin or an admin. That covers adding an
+ * entry, importing a file, and changing or removing entries; other members
+ * of the ฝ่าย only see the calendar (inDeptCalendar).
  */
 export function mayManageDeptCalendar(user, key) {
   if (!user || !key) return false;
