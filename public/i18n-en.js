@@ -2108,6 +2108,10 @@ Object.assign(window.STRINGS, {
     errAlreadyActedOn: 'Somebody has already approved it, so it cannot be withdrawn.',
     errAlreadySent: 'This document has already been sent.',
     errLastAdmin: 'There has to be at least one Admin left.',
+    errUsernameRetired: 'That username belonged to an account that was deleted, so it cannot be used again. Please choose another.',
+    errWrongPassword: 'The current password is not right. It is needed to change your email.',
+    errOnlyAdminDrive: 'Only an Admin can connect or disconnect the archive\'s Google Drive.',
+    emPasswordHint: 'Enter your current password to confirm it is you.',
     errBadAccess: 'That is not an access level I know.',
 
     errNotYourDepartment: 'That task is not in your department.',

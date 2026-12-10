@@ -8,14 +8,14 @@ import {
   checkLoginRateLimit, recordFailedLogin, clearFailedLogins,
 } from '../lib/auth.js';
 import { assistingForUser, listAssistantsForPrincipal } from '../lib/assistants.js';
-import { emailEnforced, mailConfigured } from '../lib/mail.js';
+import { emailEnforced, mailConfigured, sendMail } from '../lib/mail.js';
 import {
   issueCode, checkCode, bindEmail, cleanEmail, EMAIL_SHAPE, startRegistration,
   resendRegistrationCode, verifyRegistration, approversFor,
   startClaim, inviteInfo, acceptInvite,
 } from '../lib/signup.js';
 import { DEPARTMENTS, unitsOf } from '../lib/departments.js';
-import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
+import { renameUser, USERNAME_SHAPE, usernameRetired } from '../lib/rename.js';
 import { withNode } from '../lib/http.js';
 
 /**
@@ -59,6 +59,30 @@ const publicUser = (u) => ({
   officeApproval: Boolean(u.office_approval || u.officeApproval),
 });
 
+const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/**
+ * Tells the old address that the account's email has just been changed.
+ * The new address is shown masked: the old owner needs to recognise it,
+ * not to be handed it.
+ */
+function notifyEmailChanged(to, { username, newEmail }) {
+  const [local, domain] = String(newEmail).split('@');
+  const keep = local.length > 4 ? 2 : local.length > 2 ? 1 : 0;
+  const masked = `${local.slice(0, keep)}${'*'.repeat(Math.max(3, local.length - keep))}@${domain}`;
+  const th = `อีเมลของบัญชี CUFTM "${username}" เพิ่งถูกเปลี่ยนเป็น ${masked}\n` +
+    'ถ้าคุณไม่ได้เปลี่ยนเอง โปรดติดต่อผู้ดูแลระบบทันที';
+  const en = `The email address on the CUFTM account "${username}" was just changed to ${masked}.\n` +
+    'If this was not you, contact an administrator straight away.';
+  return sendMail({
+    to,
+    subject: 'อีเมลบัญชี CUFTM ถูกเปลี่ยน / Your CUFTM email was changed',
+    text: `${th}\n\n${en}\n`,
+    html: `<p>${escapeHtml(th).replace(/\n/g, '<br>')}</p><p>${escapeHtml(en).replace(/\n/g, '<br>')}</p>`,
+  });
+}
+
 async function hydrateUser(sql, u) {
   u.departments = await departmentsOf(sql, u.username);
   u.assisting = await assistingForUser(sql, u.username);
@@ -95,7 +119,9 @@ async function handler(request) {
     const go = (where) => new Response(null, { status: 302, headers: { location: where, 'cache-control': 'no-store' } });
     const user = await currentUser(request, sql);
     if (!user) return go('/#/admin?drive=signin');
-    if (user.access !== 'admin' && user.access !== 'coadmin') return go('/#/admin?drive=notallowed');
+    // Admin only. Whoever connects it is whose Google account the committee's
+    // archive lives in, so a co-admin could otherwise move it into their own.
+    if (user.access !== 'admin') return go('/#/admin?drive=notallowed');
     if (!googleConfigured()) return go('/#/admin?drive=off');
     return go(await startDriveLink(sql, user.username, originOf(request)));
   }
@@ -119,6 +145,9 @@ async function handler(request) {
     const page = forDrive ? '/#/admin?drive=' : '/#/schedule?google=';
 
     if (url.searchParams.get('error')) return go(page + 'cancelled');
+    // The archive is the admin's to connect (see drive-start); somebody
+    // demoted between starting and finishing does not get to complete it.
+    if (forDrive && user.access !== 'admin') return go(page + 'notallowed');
     const done = forDrive
       ? await finishDriveLink(sql, user, { code: url.searchParams.get('code'), state, origin })
       : await finishLink(sql, user, { code: url.searchParams.get('code'), state, origin });
@@ -240,6 +269,9 @@ async function handler(request) {
     if (to === me.username) return json({ error: 'NOTHING_TO_DO' }, 400);
     const [clash] = await sql`SELECT 1 AS x FROM users WHERE lower(username) = ${to.toLowerCase()} AND username <> ${me.username}`;
     if (clash) return json({ error: 'USERNAME_TAKEN' }, 409);
+    if (to.toLowerCase() !== me.username.toLowerCase() && await usernameRetired(sql, to)) {
+      return json({ error: 'USERNAME_RETIRED' }, 409);
+    }
     const res = await checkCode(sql, { purpose: 'rename', subject: me.username, email: me.email, code: body.code });
     if (!res.ok) return json({ error: res.error }, 400);
     await renameUser(sql, me.username, to);
@@ -275,6 +307,27 @@ async function handler(request) {
     if (taken) return json({ error: 'EMAIL_TAKEN' }, 409);
 
     if (action === 'email-send') {
+      /**
+       * The current password, as for changing the password itself.
+       *
+       * The verified address is where a forgotten password is reset, so
+       * whoever can point it at their own inbox owns the account for good:
+       * a borrowed or stolen session must not be enough to do that. Asked
+       * here, before any code goes out; the verify step only accepts a code
+       * this step sent. An account with no password yet has nothing to ask.
+       */
+      const [secret] = await sql`
+        SELECT password_hash, password_salt FROM users WHERE username = ${me.username}`;
+      if (secret?.password_hash) {
+        // Counted with failed sign-ins, so a session cannot be used to guess
+        // the password here without limit.
+        const rate = await checkLoginRateLimit(sql, me.username);
+        if (!rate.allowed) return json({ error: 'TOO_MANY_ATTEMPTS', retryAfter: rate.retryAfter }, 429);
+        if (!await verifyPassword(String(body.password ?? ''), secret.password_hash, secret.password_salt)) {
+          await recordFailedLogin(sql, me.username);
+          return json({ error: 'WRONG_PASSWORD' }, 403);
+        }
+      }
       const sent = await issueCode(sql, { purpose: 'bind', subject: me.username, email });
       if (!sent.ok) {
         return json({ error: sent.error, wait: sent.wait }, sent.error === 'MAIL_NOT_CONFIGURED' ? 503 : 429);
@@ -285,6 +338,14 @@ async function handler(request) {
     if (!res.ok) return json({ error: res.error }, 400);
     const bound = await bindEmail(sql, me.username, email);
     if (!bound.ok) return json({ error: bound.error }, 409);
+    /**
+     * The address it replaced hears about it. If this was not them, that
+     * mail is the only sign they get before the next reset goes elsewhere.
+     */
+    const oldEmail = me.email_verified_at && me.email ? cleanEmail(me.email) : '';
+    if (oldEmail && oldEmail !== email) {
+      await notifyEmailChanged(oldEmail, { username: me.username, newEmail: email }).catch(() => {});
+    }
     const [fresh] = await sql`SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE username = ${me.username}`;
     await hydrateUser(sql, fresh);
     return json({ user: publicUser(fresh) });

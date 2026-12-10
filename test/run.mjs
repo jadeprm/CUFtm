@@ -9475,13 +9475,21 @@ ok('...but the sign-in endpoint still sees them, and says why',
 r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'nope' } });
 ok('a malformed address is refused', r.status === 400 && r.data.error === 'BAD_EMAIL');
 mailSent.length = 0;
+// SEC-8: email-send now asks for the account's current password.
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash, salt } = await hashPassword('contentMail9');
+  await sql`UPDATE users SET password_hash = ${hash}, password_salt = ${salt} WHERE username = 'Kungking_HeadCon'`;
+}
 r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'Kung@Example.test' } });
+ok('no code goes out without the current password', r.status === 403 && r.data.error === 'WRONG_PASSWORD' && mailSent.length === 0, JSON.stringify(r.data));
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'Kung@Example.test', password: 'contentMail9' } });
 ok('a code is emailed', r.status === 200 && mailSent.length === 1 && mailSent[0].to[0] === 'kung@example.test'
   && /^\d{6}$/.test(emCode() || ''), JSON.stringify(mailSent.at(-1)?.to));
 ok('...with the key taken from the environment, never the repository', mailSent[0].key === 'Bearer re_test_key');
 const emEmRow = (await sql`SELECT code_hash FROM email_otps ORDER BY created_at DESC LIMIT 1`)[0];
 ok('...and only a hash of it is stored', emEmRow.code_hash.length === 64 && !emEmRow.code_hash.includes(emCode()));
-r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'kung@example.test' } });
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'content', body: { email: 'kung@example.test', password: 'contentMail9' } });
 ok('asking again at once is held back', r.status === 429 && r.data.error === 'CODE_TOO_SOON');
 const emKungCode = emCode();
 r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'content', body: { email: 'kung@example.test', code: '000000' === emKungCode ? '111111' : '000000' } });
@@ -9653,7 +9661,7 @@ process.env.RESEND_API_KEY = 're_test_key';
 await sql`DELETE FROM email_otps`;
 mailSent.length = 0;
 const twin = await Promise.all([1, 2, 3].map(() => call(authApi, '/api/auth?do=email-send',
-  { method: 'POST', as: 'content', body: { email: 'kung@example.test' } })));
+  { method: 'POST', as: 'content', body: { email: 'kung@example.test', password: 'contentMail9' } })));
 ok('three simultaneous requests send exactly one email', mailSent.length === 1, String(mailSent.length));
 ok('...and the others are told to wait', twin.filter((x) => x.status === 200).length === 1
   && twin.filter((x) => x.data.error === 'CODE_TOO_SOON').length === 2, twin.map((x) => x.status).join());
@@ -9745,10 +9753,16 @@ ok('...then changes it, keeping this device signed in', r.status === 200 && (awa
 
 // A new email address, proved at the new address.
 mailSent.length = 0; await sql`DELETE FROM email_otps`;
-r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test' } });
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', password: 'wrongPass1' } });
+ok('changing it needs the current password (SEC-8)', r.status === 403 && r.data.error === 'WRONG_PASSWORD');
+r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', password: 'thirdPass99' } });
 ok('a new address is sent its own code', r.status === 200 && mailSent.at(-1).to[0] === 'kaew.new@example.test');
+const kaewOldMail = (await sql`SELECT email FROM users WHERE username = 'Kaew_VP'`)[0].email;
 r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'kaew', body: { email: 'kaew.new@example.test', code: emCode() } });
 ok('...and replaces the old one', r.status === 200 && r.data.user.email === 'kaew.new@example.test' && r.data.user.emailVerified);
+ok('...and the old address is told it changed (SEC-8)', !kaewOldMail || kaewOldMail === 'kaew.new@example.test'
+  || (mailSent.at(-1)?.to[0] === kaewOldMail && /changed/.test(mailSent.at(-1)?.subject || '')
+      && !String(mailSent.at(-1)?.html || '').includes('kaew.new@')), JSON.stringify(mailSent.at(-1)?.to));
 
 // A new username, proved by a code to the address already on the account.
 await sql`DELETE FROM email_otps`; mailSent.length = 0;
@@ -11112,11 +11126,16 @@ const secBody = (principal, assistant) => ({ principal, assistant, roleLabel: '�
 
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Kungking_HeadCon', 'Fah_StaffCon') });
 ok('a co-admin sets a secretary for a ประธานฝ่าย', r.status === 200 && r.data.principal === 'Kungking_HeadCon', JSON.stringify(r.data).slice(0, 160));
+// SEC-8: a co-admin used to be allowed to set another co-admin's secretary
+// (an all-scope secretary takes over that desk). cannotActOn says co-admins act
+// on editors only, so this is now refused, both ways.
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Gorn_VP', 'Fah_StaffCon') });
-ok('...and for another co-admin', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+ok('...but not for another co-admin', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN', JSON.stringify(r.data).slice(0, 160));
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'coadmin', body: secBody('Jade_Pres', 'Fah_StaffCon') });
-ok('...but not for an Admin account', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_ADMIN');
+ok('...nor for an Admin account', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_ADMIN');
 r = await call(usersApi, '/api/users?do=assistants&principal=Gorn_VP&assistant=Fah_StaffCon', { method: 'DELETE', as: 'coadmin' });
+ok('...nor remove one of theirs', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN');
+r = await call(usersApi, '/api/users?do=assistants&principal=Kungking_HeadCon&assistant=Fah_StaffCon', { method: 'DELETE', as: 'coadmin' });
 ok('a co-admin removes a secretary they set', r.status === 200 && r.data.removed !== false);
 
 r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'oper', body: { assistant: 'Yam_HeadSpon', scopes: { tasks: true } } });
@@ -11456,6 +11475,120 @@ head('146. การประชุมสามัญ: attendees propose, the Pr
   await call(usersApi, '/api/users?do=pres-team', { method: 'PUT', as: 'admin', body: { pairs: savedPairs } });
   await sql`DELETE FROM meetings WHERE id IN (${ordId}, ${pastId})`;
   await sql`DELETE FROM meeting_agenda WHERE meeting_id IN (${ordId}, ${pastId})`;
+}
+
+head('SEC-8. Account lifecycle and admin guards');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { hash: s8Hash, salt: s8Salt } = await hashPassword('sec8Pass123');
+  const s8Users = [
+    ['S8_Head', 'editor'], ['S8_Mem', 'inner'], ['S8_CoA', 'coadmin'], ['S8_CoB', 'coadmin'],
+    ['S8_AdmA', 'admin'], ['S8_AdmB', 'admin'],
+  ];
+  for (const [u, access] of s8Users) {
+    await sql`
+      INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt,
+                         email, email_verified_at)
+      VALUES (${u}, ${u}, ${u}, ${access}, 'content', true, ${s8Hash}, ${s8Salt}, ${u.toLowerCase() + '@sec8.test'}, now())
+      ON CONFLICT (username) DO UPDATE SET access = EXCLUDED.access, active = true, suspended = false,
+        password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt,
+        email = EXCLUDED.email, email_verified_at = now()`;
+    await sql`DELETE FROM login_attempts`;
+    r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: u, password: 'sec8Pass123' }, remember: u });
+    ok(`(${u} signed in)`, r.status === 200, r.data.error);
+  }
+
+  // ---- (a) a deleted account's name is retired ----------------------------
+  await sql`INSERT INTO signature_delegates (owner, delegate) VALUES ('S8_Head', 'S8_Mem'), ('S8_AdmA', 'S8_Head')
+            ON CONFLICT DO NOTHING`;
+  await sql`INSERT INTO pres_oversight (username, department) VALUES ('S8_Head', 'content') ON CONFLICT DO NOTHING`;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S8_Head', suspended: true } });
+  ok('(S8_Head suspended)', r.status === 200, r.data.error);
+  r = await call(usersApi, '/api/users?do=user&username=S8_Head', { method: 'DELETE', as: 'admin' });
+  ok('a suspended account is deleted', r.status === 200, r.data.error);
+  ok('...its signature delegations go with it, both ways',
+    (await sql`SELECT count(*)::int AS n FROM signature_delegates WHERE owner = 'S8_Head' OR delegate = 'S8_Head'`)[0].n === 0);
+  ok('...and its oversight seat',
+    (await sql`SELECT count(*)::int AS n FROM pres_oversight WHERE username = 'S8_Head'`)[0].n === 0);
+  ok('...and the name is retired, lower-case',
+    (await sql`SELECT count(*)::int AS n FROM retired_usernames WHERE name = 's8_head'`)[0].n === 1);
+
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Mem', newUsername: 's8_HEAD' } });
+  ok('an admin cannot rename somebody to a retired name (any case)', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=add', { method: 'POST', as: 'admin',
+    body: { username: 'S8_Head', nickname: 'x', email: 'fresh.s8@sec8.test', access: 'inner', departments: ['content'] } });
+  ok('...nor add a new account under it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=rename-verify', { method: 'POST', as: 'S8_Mem', body: { newUsername: 'S8_Head', code: '000000' } });
+  ok('...and a member cannot rename themselves to it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=register', { method: 'POST', body: {
+    username: 'S8_Head', password: 'newbiePw11', nickname: 'n', fullName: 'n n', position: 'p',
+    email: 'reg.s8@sec8.test', department: 'content', unit: '' } });
+  ok('...nor register with it', r.status === 409 && r.data.error === 'USERNAME_RETIRED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Mem', newUsername: 'S8_Member' } });
+  ok('a free name still works', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  r = await call(usersApi, '/api/users?do=rename', { method: 'POST', as: 'admin', body: { username: 'S8_Member', newUsername: 'S8_Mem' } });
+  ok('...and renaming away does not retire the old name', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+
+  // ---- (b) co-admins and other co-admins' secretaries ---------------------
+  const s8Sec = (principal, assistant) => ({ principal, assistant, roleLabel: 'เลขา', scopes: { tasks: true, notify: true } });
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'S8_CoA', body: s8Sec('S8_CoB', 'S8_Mem') });
+  ok('a co-admin cannot make somebody another co-admin’s secretary', r.status === 403 && r.data.error === 'COADMIN_CANNOT_TOUCH_COADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'S8_CoA', body: s8Sec('S8_CoA', 'S8_Mem') });
+  ok('...but sets their own', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  r = await call(usersApi, '/api/users?do=assistants', { method: 'POST', as: 'admin', body: s8Sec('S8_CoB', 'S8_Mem') });
+  ok('...and an admin sets anybody’s', r.status === 200, JSON.stringify(r.data).slice(0, 160));
+  await sql`DELETE FROM user_assistants WHERE assistant = 'S8_Mem'`;
+
+  // ---- (c) changing the verified email needs the password -----------------
+  process.env.RESEND_API_KEY = 're_test_key';
+  await sql`DELETE FROM email_otps`;
+  mailSent.length = 0;
+  r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test' } });
+  ok('a session alone cannot start an email change', r.status === 403 && r.data.error === 'WRONG_PASSWORD' && mailSent.length === 0, JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=email-send', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test', password: 'sec8Pass123' } });
+  ok('...with the password it does', r.status === 200 && mailSent.at(-1)?.to[0] === 'other.s8@sec8.test', JSON.stringify(r.data));
+  const s8Code = /\b(\d{6})\b/.exec(mailSent.at(-1)?.text || '')?.[1];
+  r = await call(authApi, '/api/auth?do=email-verify', { method: 'POST', as: 'S8_Mem', body: { email: 'other.s8@sec8.test', code: s8Code } });
+  ok('...and once proved, the old address is told', r.status === 200 && mailSent.at(-1)?.to[0] === 's8_mem@sec8.test'
+    && /ot\*+@sec8\.test/.test(mailSent.at(-1)?.text || '') && !/other\.s8/.test(mailSent.at(-1)?.html || ''), JSON.stringify(mailSent.at(-1)));
+  delete process.env.RESEND_API_KEY;
+
+  // ---- (d) the last admin, whatever the route ----------------------------
+  const otherAdmins = await sql`
+    SELECT username FROM users WHERE access = 'admin' AND active AND NOT suspended
+      AND username NOT IN ('S8_AdmA', 'S8_AdmB')`;
+  const others = otherAdmins.map((x) => x.username);
+  await sql`UPDATE users SET suspended = true WHERE username = ANY(${others})`;
+  const [sa, sb] = await Promise.all([
+    call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'S8_AdmA', body: { username: 'S8_AdmB', suspended: true } }),
+    call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'S8_AdmB', body: { username: 'S8_AdmA', suspended: true } }),
+  ]);
+  const working = (await sql`SELECT username FROM users WHERE access = 'admin' AND active AND NOT suspended`).map((x) => x.username);
+  ok('two admins suspending each other at once leave one admin working',
+    working.length === 1 && [sa, sb].filter((x) => x.status === 200).length <= 1, JSON.stringify([sa.status, sa.data.error, sb.status, sb.data.error, working]));
+  const survivor = working[0];
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: survivor, body: { username: survivor, suspended: true } });
+  ok('the last admin cannot suspend themselves', r.status === 400 && r.data.error === 'LAST_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: survivor, body: { username: survivor, access: 'coadmin' } });
+  ok('...nor demote themselves', r.status === 400 && r.data.error === 'LAST_ADMIN', JSON.stringify(r.data));
+  ok('...and is still an admin', (await sql`SELECT access FROM users WHERE username = ${survivor}`)[0]?.access === 'admin');
+  await sql`UPDATE users SET suspended = false WHERE username = ANY(${others})`;
+
+  // ---- (e) only an admin connects the archive -----------------------------
+  const s8Res = await authApi(makeRequest('/api/auth?do=drive-start', { as: 'S8_CoA' }));
+  ok('a co-admin cannot start connecting the Drive archive', /drive=notallowed/.test(s8Res.headers.get('location') || ''), s8Res.headers.get('location'));
+  const s8Adm = await authApi(makeRequest('/api/auth?do=drive-start', { as: 'admin' }));
+  ok('...an admin can', !/notallowed|signin/.test(s8Adm.headers.get('location') || ''), s8Adm.headers.get('location'));
+  r = await call(usersApi, '/api/users?do=drive-unlink', { method: 'POST', as: 'S8_CoA' });
+  ok('...nor disconnect it', r.status === 403 && r.data.error === 'ONLY_ADMIN_LINKS_DRIVE', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=health', { as: 'S8_CoA' });
+  ok('the health page offers a co-admin no connect button, but still the sweep',
+    r.status === 200 && r.data.driveMayConnect === false && r.data.driveMaySweep === true, JSON.stringify([r.status, r.data.driveMayConnect]));
+  r = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+  ok('...and an admin both', r.data.driveMayConnect === true && r.data.driveMaySweep === true);
+
+  for (const [u] of s8Users) await sql`DELETE FROM users WHERE username = ${u}`;
+  await sql`DELETE FROM retired_usernames WHERE name = 's8_head'`;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
