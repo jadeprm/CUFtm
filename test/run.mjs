@@ -11758,7 +11758,9 @@ head('SEC-2. Document concurrency and archive integrity');
   r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
   const [arcSent] = await sql`SELECT drive_file_id, drive_sha256 FROM documents WHERE id = ${arcId}`;
   ok('the corrected letter is uploaded when it is sent, not skipped',
-    r.status === 200 && r.data.archived?.uploaded === true && arcSent.drive_file_id &&
+    // Uploaded at send, or already when the re-approved letter reached the
+    // secretary; either way a new Drive copy, not the pre-bounce one.
+    r.status === 200 && r.data.archived?.ok === true && arcSent.drive_file_id &&
     arcSent.drive_file_id !== arcBefore.drive_file_id,
     JSON.stringify([r.status, r.data.error, r.data.archived,
       (await sql`SELECT role, username, state FROM doc_steps WHERE doc_id = ${arcId} ORDER BY position`)]));
