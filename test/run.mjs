@@ -12107,5 +12107,95 @@ head('SEC-4. Push endpoints, pop-up pictures and signer addresses stay where the
   }
 }
 
+head('SEC-5. Unit mailbox: the stored app password only goes back to its own server');
+
+{
+  const { isPublicMailHost, isPrivateAddress, resolveMailHost, canSetupMailbox } = await import('../lib/mailbox.js');
+  const keepKey = process.env.MAIL_SECRET_KEY;
+  process.env.MAIL_SECRET_KEY = 'sec5-mail-key';
+  setMailDriver(fakeBox);
+  await sql`DELETE FROM mail_accounts`;
+  await sql`UPDATE users SET is_head = true WHERE username = 'Kungking_HeadCon'`;
+  await sql`INSERT INTO user_departments (username, department) VALUES ('Kungking_HeadCon', 'content') ON CONFLICT DO NOTHING`;
+  const setup = (as, extra) => call(notifApi, '/api/notifications?do=mail-setup', { method: 'POST', as,
+    body: { department: 'content', address: 'content@chulafair.com', fromName: 'ฝ่ายเนื้อหา',
+      preset: 'gmail', username: 'content.fair@gmail.com', ...extra } });
+  const tests = () => mailCalls.filter((c) => c[0] === 'test').length;
+
+  let r = await setup('content', { password: 'abcd efgh ijkl mnop' });
+  ok('the unit head connects the mailbox', r.status === 200, JSON.stringify(r.data));
+
+  let before = tests();
+  r = await setup('content', { fromName: 'ฝ่ายเนื้อหา (ใหม่)' });
+  ok('changing only the display name needs no password again', r.status === 200, JSON.stringify(r.data));
+  ok('...and the stored password is reused for the same server',
+    tests() === before + 1 && mailCalls.filter((c) => c[0] === 'test').slice(-1)[0][1].password === 'abcdefghijklmnop');
+  ok('...the name is saved', (await sql`SELECT from_name FROM mail_accounts WHERE department = 'content'`)[0].from_name === 'ฝ่ายเนื้อหา (ใหม่)');
+
+  for (const [label, extra] of [
+    ['another IMAP host', { preset: '', imapHost: 'imap.attacker-mail.com', smtpHost: 'smtp.gmail.com' }],
+    ['another SMTP host', { preset: '', imapHost: 'imap.gmail.com', smtpHost: 'smtp.attacker-mail.com' }],
+    ['another port', { preset: '', imapHost: 'imap.gmail.com:143', smtpHost: 'smtp.gmail.com' }],
+    ['another account', { username: 'someone.else@gmail.com' }],
+  ]) {
+    before = tests();
+    r = await setup('content', extra);
+    ok(`${label} with a blank password is refused`, r.status === 400 && r.data.error === 'PASSWORD_REQUIRED_FOR_CHANGE', JSON.stringify(r.data));
+    ok('...without the stored password going anywhere', tests() === before);
+  }
+  const [row] = await sql`SELECT imap_host, smtp_host, username FROM mail_accounts WHERE department = 'content'`;
+  ok('...and the saved connection is untouched',
+    row.imap_host === 'imap.gmail.com' && row.smtp_host === 'smtp.gmail.com' && row.username === 'content.fair@gmail.com');
+
+  r = await setup('content', { preset: '', imapHost: 'imap.other-mail.com', smtpHost: 'smtp.other-mail.com', password: 'newpass1234' });
+  ok('a new server with its password typed in is fine', r.status === 200, JSON.stringify(r.data));
+  r = await call(notifApi, '/api/notifications?do=mail-boxes', { as: 'content' });
+  const box = (r.data.boxes || []).find((b) => b.department === 'content');
+  ok('the ports are listed for whoever may set it up', box && box.imapPort === 993 && box.smtpPort === 465, JSON.stringify(box));
+  r = await setup('content', { preset: '', imapHost: 'imap.other-mail.com', smtpHost: 'smtp.other-mail.com', fromName: 'X' });
+  ok('...and saving the same server again needs no password', r.status === 200, JSON.stringify(r.data));
+
+  for (const host of ['127.0.0.1', 'localhost', '169.254.169.254', '10.0.0.5', '2130706433', '0x7f.1', '[::1]',
+    'metadata.google.internal', 'printer.local', 'mail.corp']) {
+    before = tests();
+    r = await setup('content', { preset: '', imapHost: host, smtpHost: 'smtp.gmail.com', password: 'whatever123' });
+    ok(`a mail server at ${host} is refused`, r.status === 400 && r.data.error === 'BAD_MAIL_HOST', JSON.stringify(r.data));
+    ok('...before anything connects', tests() === before);
+  }
+  r = await setup('content', { preset: '', imapHost: 'imap.gmail.com', smtpHost: '127.0.0.1:25', password: 'whatever123' });
+  ok('the SMTP host is checked as well', r.status === 400 && r.data.error === 'BAD_MAIL_HOST', JSON.stringify(r.data));
+
+  ok('public mail server names pass', ['imap.gmail.com', 'smtp.office365.com', 'mail.chulafair.com'].every(isPublicMailHost));
+  ok('private, loopback, link-local and mapped addresses are private',
+    ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0',
+      '::1', '::', 'fe80::1', 'fd12::1', '::ffff:127.0.0.1', '::ffff:7f00:1'].every(isPrivateAddress));
+  ok('public addresses are not', !['8.8.8.8', '142.250.4.108', '2607:f8b0:4005::6d'].some(isPrivateAddress));
+  const lookupTo = (...addrs) => async () => addrs.map((a) => ({ address: a, family: a.includes(':') ? 6 : 4 }));
+  ok('a name resolving to a public address is connected to that address',
+    (await resolveMailHost('imap.gmail.com', lookupTo('142.250.4.108'))) === '142.250.4.108');
+  let code = null;
+  await resolveMailHost('rebind.attacker-mail.com', lookupTo('142.250.4.108', '127.0.0.1')).catch((e) => { code = e.code; });
+  ok('a name that also resolves to a private address is refused at connect time', code === 'MAIL_HOST_BLOCKED');
+  code = null;
+  await resolveMailHost('v6.attacker-mail.com', lookupTo('::ffff:10.0.0.1')).catch((e) => { code = e.code; });
+  ok('...including an IPv4-mapped IPv6 one', code === 'MAIL_HOST_BLOCKED');
+
+  // Heading one unit and having access to another is not heading the other.
+  await sql`INSERT INTO user_departments (username, department) VALUES ('Ikkew_HeadOper1', 'content') ON CONFLICT DO NOTHING`;
+  r = await setup('oper', { password: 'theirownpass1' });
+  ok('a head of another unit with access to this one cannot repoint its mailbox', r.status === 403, JSON.stringify(r.data));
+  r = await call(notifApi, '/api/notifications?do=mail-setup&dept=content', { method: 'DELETE', as: 'oper' });
+  ok('...nor disconnect it', r.status === 403 && (await sql`SELECT 1 FROM mail_accounts WHERE department = 'content'`).length === 1);
+  r = await call(notifApi, '/api/notifications?do=mail-list&dept=content', { as: 'oper' });
+  ok('...but as a member of it they can still read it', r.status === 200, String(r.status));
+  await sql`DELETE FROM user_departments WHERE username = 'Ikkew_HeadOper1' AND department = 'content'`;
+  ok('a division head may set up the units under it',
+    canSetupMailbox({ is_head: true, department: 'operations', departments: ['operations', 'oper2'] }, 'oper2'));
+
+  await sql`DELETE FROM mail_accounts`;
+  setMailDriver(null);
+  if (keepKey === undefined) delete process.env.MAIL_SECRET_KEY; else process.env.MAIL_SECRET_KEY = keepKey;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

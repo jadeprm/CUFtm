@@ -18169,12 +18169,40 @@
     var provider = h('select', {}, [h('option', { value: 'gmail', text: 'Gmail' }), h('option', { value: 'other', text: t('mailOtherServer') })]);
     var username = h('input', { type: 'email', value: box.username || '', placeholder: 'xxx@gmail.com', autocomplete: 'off' });
     var password = h('input', { type: 'password', autocomplete: 'new-password', placeholder: box.connected ? t('mailKeepPassword') : 'abcd efgh ijkl mnop' });
-    var imapHost = h('input', { type: 'text', value: box.imapHost || '', placeholder: 'mail.example.com' });
-    var smtpHost = h('input', { type: 'text', value: box.smtpHost || '', placeholder: 'mail.example.com' });
+    // A server on another port shows as "host:port", so saving again keeps it there.
+    var withPort = function (host, port, usual) { return host ? (port && port !== usual ? host + ':' + port : host) : ''; };
+    var imapHost = h('input', { type: 'text', value: withPort(box.imapHost, box.imapPort, 993), placeholder: 'mail.example.com' });
+    var smtpHost = h('input', { type: 'text', value: withPort(box.smtpHost, box.smtpPort, 465), placeholder: 'mail.example.com' });
     var other = h('div', { class: 'two', hidden: true }, [field('IMAP (993)', imapHost), field('SMTP (465)', smtpHost)]);
-    provider.value = box.imapHost && box.imapHost !== 'imap.gmail.com' ? 'other' : 'gmail';
+    // Gmail only when every part of the saved connection is Gmail's: anything else
+    // shows as its own server, so saving the form again does not change it.
+    var isGmailBox = !box.imapHost || (box.imapHost === 'imap.gmail.com' && box.smtpHost === 'smtp.gmail.com'
+      && (box.imapPort || 993) === 993 && (box.smtpPort || 465) === 465);
+    provider.value = isGmailBox ? 'gmail' : 'other';
     other.hidden = provider.value === 'gmail';
-    provider.onchange = function () { other.hidden = provider.value === 'gmail'; };
+    // The saved App Password is only reused for the same server, port and account:
+    // change any and it has to be typed again (the server insists too).
+    var passAgain = h('small', { class: 'hint', role: 'status', style: 'color:var(--danger)', hidden: true, text: t('mailPasswordAgain') });
+    // Host and port as the server will read them (see cleanHost in lib/mailapi.js).
+    var hostAndPort = function (v, usual) {
+      var m = String(v || '').trim().match(/^(.*?):(\d{2,5})$/);
+      return String(m ? m[1] : v || '').trim().toLowerCase().replace(/[^a-z0-9.-]/g, '') + ':' + (m ? Number(m[2]) : usual);
+    };
+    var target = function () {
+      var gm = provider.value === 'gmail';
+      return [gm ? 'imap.gmail.com:993' : hostAndPort(imapHost.value, 993), gm ? 'smtp.gmail.com:465' : hostAndPort(smtpHost.value, 465),
+        username.value.trim()].join('\n');
+    };
+    var savedTarget = target();
+    var checkTarget = function () {
+      var changed = box.connected && target() !== savedTarget;
+      passAgain.hidden = !changed;
+      password.placeholder = changed ? t('mailPasswordAgain') : (box.connected ? t('mailKeepPassword') : 'abcd efgh ijkl mnop');
+    };
+    provider.onchange = function () { other.hidden = provider.value === 'gmail'; checkTarget(); };
+    imapHost.oninput = checkTarget;
+    smtpHost.oninput = checkTarget;
+    username.oninput = checkTarget;
 
     var saveBtn = h('button', { class: 'btn primary', text: t('mailTestSave') });
     saveBtn.onclick = function () {
@@ -18210,7 +18238,7 @@
         field(t('mailProvider'), provider),
         other,
         field(t('mailUsername'), username),
-        h('div', { class: 'field' }, [h('label', { text: t('mailPassword') }), password, h('small', { class: 'hint', text: t('mailPasswordHint') })]),
+        h('div', { class: 'field' }, [h('label', { text: t('mailPassword') }), password, passAgain, h('small', { class: 'hint', text: t('mailPasswordHint') })]),
       ]),
       h('footer', {}, [dropBtn, h('span', { class: 'grow' }), h('button', { class: 'btn', text: t('cancel'), onclick: function () { veil.remove(); } }), saveBtn]),
     ]);

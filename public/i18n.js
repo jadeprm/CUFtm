@@ -1399,6 +1399,7 @@ window.STRINGS = {
     mailErrRecipient: "ที่อยู่ผู้รับไม่ถูกต้อง",
     mailErrAddress: "ที่อยู่อีเมลของฝ่ายไม่ถูกต้อง",
     mailErrMissing: "กรอกให้ครบทุกช่อง",
+    mailPasswordAgain: "เปลี่ยนเซิร์ฟเวอร์หรือบัญชีแล้ว ต้องกรอก App Password ใหม่",
     mailErrForbidden: "คุณไม่มีสิทธิ์ในอีเมลของฝ่ายนี้",
     mailErrFailed: "เซิร์ฟเวอร์อีเมลตอบกลับว่าทำไม่สำเร็จ",
     docYourTurn: 'ถึงคิวคุณ',
@@ -1996,6 +1997,8 @@ window.STRINGS = {
     reqRejected: "ไม่อนุมัติคำขอของ %s แล้ว",
     reqNamed: "ผู้อนุมัติที่ผู้สมัครระบุ",
     errMissingFields: "กรอกชื่อเล่น ชื่อ-นามสกุล และตำแหน่งให้ครบ",
+    errPasswordRequiredForChange: "เปลี่ยนเซิร์ฟเวอร์ พอร์ต หรือบัญชีอีเมลแล้ว ต้องกรอก App Password ใหม่อีกครั้ง",
+    errBadMailHost: "ใช้เซิร์ฟเวอร์อีเมลนี้ไม่ได้ ต้องเป็นชื่อเซิร์ฟเวอร์อีเมลสาธารณะ (เช่น imap.gmail.com) ไม่ใช่ IP หรือเครือข่ายภายใน",
     errBadEmail: "รูปแบบอีเมลไม่ถูกต้อง",
     errEmailTaken: "อีเมลนี้ผูกกับบัญชีอื่นแล้ว",
     errApproverNotFound: "ไม่พบผู้อนุมัติคนนี้ (ต้องเป็นบัญชีระดับบรรณาธิการขึ้นไป) ลองพิมพ์ชื่อผู้ใช้ให้ตรง",
@@ -2681,4 +2684,6 @@ window.ERROR_KEYS = {
   BAD_ACTION: 'errBadAction',
   BAD_SCOPE: 'errBadKind',
   BAD_LEVEL: 'errBadKind',
+  PASSWORD_REQUIRED_FOR_CHANGE: 'errPasswordRequiredForChange',
+  BAD_MAIL_HOST: 'errBadMailHost',
 };
