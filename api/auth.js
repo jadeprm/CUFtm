@@ -5,7 +5,8 @@ import {
 import {
   currentUser, departmentsOf, hashPassword, verifyPassword, passwordProblem,
   newToken, sessionCookie, sessionExpiry,
-  checkLoginRateLimit, recordFailedLogin, clearFailedLogins,
+  beginLoginAttempt, cancelLoginAttempt, loginSucceeded, clearFailedLogins,
+  clientIp, takeThrottle,
 } from '../lib/auth.js';
 import { assistingForUser, listAssistantsForPrincipal } from '../lib/assistants.js';
 import { emailEnforced, mailConfigured } from '../lib/mail.js';
@@ -172,8 +173,27 @@ async function handler(request) {
       LIMIT 1`;
     return u || null;
   };
+  /**
+   * Guessing codes, per client address: five tries per code are enforced on
+   * the code itself, and this stops one client cycling through fresh codes
+   * (or many accounts) to get more. Per address rather than per account so
+   * nobody can lock somebody else out of their own reset.
+   */
+  const codeGuessAllowed = async () => {
+    const ip = clientIp(request);
+    if (!ip) return { allowed: true };
+    return takeThrottle(sql, `code:ip:${ip}`, { limit: 30, windowMin: 15 });
+  };
+  const tooMany = (rate) => json({ error: 'TOO_MANY_REQUESTS', retryAfter: rate.retryAfter }, 429,
+    { 'retry-after': String(rate.retryAfter) });
   if (action === 'forgot-send') {
     if (!mailConfigured()) return json({ error: 'MAIL_NOT_CONFIGURED' }, 503);
+    // Per address, so one client cannot make the site mail every account in turn.
+    const ip = clientIp(request);
+    if (ip) {
+      const rate = await takeThrottle(sql, `forgot:ip:${ip}`, { limit: 20, windowMin: 15 });
+      if (!rate.allowed) return tooMany(rate);
+    }
     const u = await findForReset(body.identifier);
     if (u) await issueCode(sql, { purpose: 'reset', subject: u.username, email: u.email });
     return json({ ok: true });
@@ -181,6 +201,8 @@ async function handler(request) {
   if (action === 'forgot-verify') {
     const problem = passwordProblem(String(body.password ?? ''));
     if (problem) return json({ error: problem }, 400);
+    const guess = await codeGuessAllowed();
+    if (!guess.allowed) return tooMany(guess);
     const u = await findForReset(body.identifier);
     if (!u) return json({ error: 'CODE_EXPIRED' }, 400);
     const res = await checkCode(sql, { purpose: 'reset', subject: u.username, email: u.email, code: body.code });
@@ -250,7 +272,7 @@ async function handler(request) {
 
   // ---- joining, without an admin creating the account --------------------
   if (action === 'register') {
-    const r = await startRegistration(sql, body);
+    const r = await startRegistration(sql, body, { ip: clientIp(request) });
     const { status, ...rest } = r;
     return json(rest, status);
   }
@@ -259,6 +281,8 @@ async function handler(request) {
     return json(rest, status);
   }
   if (action === 'register-verify') {
+    const guess = await codeGuessAllowed();
+    if (!guess.allowed) return tooMany(guess);
     const { status, ...rest } = await verifyRegistration(sql, String(body.id ?? ''), body.code);
     return json(rest, status);
   }
@@ -364,7 +388,13 @@ async function handler(request) {
   }
 
   if (action === 'login') {
-    const rate = await checkLoginRateLimit(sql, username);
+    /**
+     * Counted before the password is checked, not after it failed: a burst of
+     * parallel guesses used to all pass the check while the slow hash ran,
+     * and each one was a free try. See beginLoginAttempt.
+     */
+    const ip = clientIp(request);
+    const rate = await beginLoginAttempt(sql, username, ip);
     if (!rate.allowed) {
       return json(
         { error: 'TOO_MANY_ATTEMPTS', retryAfter: rate.retryAfter },
@@ -378,19 +408,17 @@ async function handler(request) {
       SELECT *, left(md5(avatar), 10) AS avatar_v FROM users WHERE lower(username) = ${username.toLowerCase()}
         AND active = true AND suspended = false`;
 
-    if (!u || !u.password_hash) {
-      await recordFailedLogin(sql, username);
-      return json({ error: 'BAD_CREDENTIALS' }, 401);
+    // A failure needs no further write: the attempt was counted on the way in.
+    if (!u || !u.password_hash) return json({ error: 'BAD_CREDENTIALS' }, 401);
+    if (u.reset_allowed) {
+      await cancelLoginAttempt(sql, username, ip);
+      return json({ error: 'RESET_PENDING' }, 403);
     }
-    if (u.reset_allowed) return json({ error: 'RESET_PENDING' }, 403);
 
     const ok = await verifyPassword(password, u.password_hash, u.password_salt);
-    if (!ok) {
-      await recordFailedLogin(sql, username);
-      return json({ error: 'BAD_CREDENTIALS' }, 401);
-    }
+    if (!ok) return json({ error: 'BAD_CREDENTIALS' }, 401);
 
-    await clearFailedLogins(sql, username);
+    await loginSucceeded(sql, username, ip);
     const token = newToken();
     await sql`INSERT INTO sessions (token, username, expires_at)
               VALUES (${token}, ${u.username}, ${sessionExpiry()})`;

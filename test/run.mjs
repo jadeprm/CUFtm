@@ -477,6 +477,7 @@ await sql`DELETE FROM org_units`;
 await sql`DELETE FROM org_departments`;
 forgetOrg();
 await sql`DELETE FROM sessions`;
+await sql`DELETE FROM auth_throttle`;
 await sql`DELETE FROM meta`;
 /**
  * Meetings are not tied to a user row, so deleting the users never took them
@@ -11576,6 +11577,7 @@ head('SEC-1. Signing chain: nobody can put somebody else’s signature on a lett
   await sql`DELETE FROM users WHERE username IN ('Sec1_Mem', 'Sec1_Out')`;
 }
 
+// ===========================================================================
 head('SEC-2. Document concurrency and archive integrity');
 {
   const { createHash } = await import('node:crypto');
@@ -11965,6 +11967,7 @@ head('SEC-3. External signers: who may move the address, how often mail goes, ho
   await sql`DELETE FROM ext_rate_limits WHERE ip LIKE 'user:%'`;
 }
 
+// ===========================================================================
 head('SEC-4. Push endpoints, pop-up pictures and signer addresses stay where they belong');
 {
   const { hashPassword } = await import('../lib/auth.js');
@@ -12107,6 +12110,7 @@ head('SEC-4. Push endpoints, pop-up pictures and signer addresses stay where the
   }
 }
 
+// ===========================================================================
 head('SEC-5. Unit mailbox: the stored app password only goes back to its own server');
 
 {
@@ -12195,6 +12199,335 @@ head('SEC-5. Unit mailbox: the stored app password only goes back to its own ser
   await sql`DELETE FROM mail_accounts`;
   setMailDriver(null);
   if (keepKey === undefined) delete process.env.MAIL_SECRET_KEY; else process.env.MAIL_SECRET_KEY = keepKey;
+}
+
+head('SEC-6. Claims and invitations cannot be used to take over an account');
+{
+  const { hashPassword } = await import('../lib/auth.js');
+  const { approversFor } = await import('../lib/signup.js');
+  const keptResend = process.env.RESEND_API_KEY;
+  const keptEnforce = process.env.EMAIL_REQUIRED;
+  process.env.RESEND_API_KEY = 're_test_key';
+  process.env.EMAIL_REQUIRED = 'off';
+  await sql`DELETE FROM login_attempts`;
+  const S6 = ['S6Head_Con', 'S6Sec_Con', 'S6Admin_Con', 'S6Co_Con', 'S6Member_Con', 'S6Owner_Con', 'S6Fresh_Con'];
+  await sql`DELETE FROM registrations WHERE claim_of = ANY(${S6}) OR username = ANY(${S6})`;
+  await sql`DELETE FROM sessions WHERE username = ANY(${S6})`;
+  await sql`DELETE FROM users WHERE username = ANY(${S6})`;
+  const { hash, salt } = await hashPassword('s6Password1');
+  const addUser = async (username, access, { pw = false, isHead = false, position = 'สมาชิกฝ่ายเนื้อหา', email = null, verified = false } = {}) => {
+    await sql`
+      INSERT INTO users (username, nickname, sheet_name, display_name, position, access, department, active,
+                         is_head, password_hash, password_salt, email, email_verified_at)
+      VALUES (${username}, ${username}, ${username}, ${username}, ${position}, ${access}, 'content', true,
+              ${isHead}, ${pw ? hash : null}, ${pw ? salt : null}, ${email}, ${verified ? new Date().toISOString() : null})`;
+  };
+  const signIn = async (username, key) => {
+    const res = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username, password: 's6Password1' }, remember: key });
+    return res.status === 200;
+  };
+  // The ฝ่าย's head (an editor), and its secretary whose address was never proved.
+  await addUser('S6Head_Con', 'editor', { pw: true, isHead: true, position: 'ประธานฝ่ายเนื้อหา', email: 's6head@example.test', verified: true });
+  await addUser('S6Sec_Con', 'editor', { pw: true, position: 'เลขานุการฝ่ายเนื้อหา', email: 's6sec@example.test' });
+  // Accounts with no password yet, homed in the same ฝ่าย.
+  await addUser('S6Admin_Con', 'admin');
+  await addUser('S6Co_Con', 'coadmin');
+  await addUser('S6Member_Con', 'inner');
+  ok('the head and the secretary sign in', (await signIn('S6Head_Con', 's6head')) && (await signIn('S6Sec_Con', 's6sec')));
+  const approverNames = (await approversFor(sql, 'content')).map((a) => a.username);
+  ok('...and both answer for the ฝ่าย', approverNames.includes('S6Head_Con') && approverNames.includes('S6Sec_Con'), approverNames.join(','));
+
+  const claim = async (username, email) => {
+    mailSent.length = 0;
+    const a = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username, password: 'takeOver99', email } });
+    if (a.status !== 201) return { error: a.data.error };
+    const v = await call(authApi, '/api/auth?do=register-verify', { method: 'POST', body: { id: a.data.id, code: emCode() } });
+    return { id: a.data.id, status: v.status };
+  };
+
+  // (a) The head claims the admin account with an inbox of their own.
+  const adm = await claim('S6Admin_Con', 'evil-head@example.test');
+  ok('a claim on an admin account can be started (an admin must still decide it)', adm.status === 200, JSON.stringify(adm));
+  const [admReg] = await sql`SELECT approvers FROM registrations WHERE id = ${adm.id}`;
+  ok('...and nobody from the ฝ่าย is asked about it', admReg.approvers.length === 0, admReg.approvers.join(','));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('...it is not in the head\'s queue', r.status === 200 && !r.data.requests.some((q) => q.id === adm.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: adm.id, approve: true } });
+  ok('the head CANNOT approve a claim on an admin account', r.status === 403, JSON.stringify(r.data));
+  // Rows written before this change named the ฝ่าย's approvers anyway.
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con', 'S6Sec_Con'] WHERE id = ${adm.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: adm.id, approve: true } });
+  ok('...even when an older row lists them as an approver', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('...and such a row is kept out of their queue', !r.data.requests.some((q) => q.id === adm.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: adm.id, approve: true } });
+  ok('a CO-ADMIN cannot approve a claim on an admin account either', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'coadmin' });
+  ok('...nor sees it in their queue', r.status === 200 && !r.data.requests.some((q) => q.id === adm.id));
+  ok('the admin account still has no password',
+    !(await sql`SELECT password_hash FROM users WHERE username = 'S6Admin_Con'`)[0].password_hash);
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'admin' });
+  ok('an admin sees the claim', r.data.requests.some((q) => q.id === adm.id && q.claim === true));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: adm.id, approve: false, reason: 'ไม่ใช่เจ้าของบัญชี' } });
+  ok('...and an admin decides it', r.status === 200, JSON.stringify(r.data));
+
+  const co = await claim('S6Co_Con', 'evil-co@example.test');
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con'] WHERE id = ${co.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: co.id, approve: true } });
+  ok('the head cannot approve a claim on a co-admin account', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: co.id, approve: true } });
+  ok('...nor can another co-admin', r.status === 403 && r.data.error === 'CLAIM_NEEDS_ADMIN', JSON.stringify(r.data));
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: co.id, approve: false } });
+
+  // A claim on a fellow editor (the head) is for an admin or co-admin, not the secretary.
+  await sql`UPDATE users SET reset_allowed = true WHERE username = 'S6Head_Con'`;
+  await sql`UPDATE users SET email_verified_at = NULL WHERE username = 'S6Head_Con'`;
+  const peer = await claim('S6Head_Con', 's6sec-alt@example.test');
+  const [peerReg] = await sql`SELECT approvers FROM registrations WHERE id = ${peer.id}`;
+  ok('a claim on an editor\'s account asks nobody from the ฝ่าย', peer.status === 200 && peerReg.approvers.length === 0,
+    JSON.stringify(peer) + peerReg.approvers.join(','));
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Sec_Con'] WHERE id = ${peer.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6sec', body: { id: peer.id, approve: true } });
+  ok('...and the secretary CANNOT approve a claim on their head\'s account', r.status === 403 && r.data.error === 'CLAIM_NEEDS_MANAGER', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 'coadmin' });
+  ok('...while a co-admin sees it', r.data.requests.some((q) => q.id === peer.id));
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'coadmin', body: { id: peer.id, approve: false } });
+  await sql`UPDATE users SET reset_allowed = false, email_verified_at = now() WHERE username = 'S6Head_Con'`;
+  ok('the head signs back in', await signIn('S6Head_Con', 's6head'));
+
+  // Approving your own claim: the secretary proves their own (unproved) address.
+  const own = await claim('S6Member_Con', 's6sec@example.test');
+  ok('a claim with the secretary\'s own address reaches approval', own.status === 200, JSON.stringify(own));
+  const [ownReg] = await sql`SELECT approvers FROM registrations WHERE id = ${own.id}`;
+  ok('...without the secretary among its approvers', ownReg.approvers.includes('S6Head_Con') && !ownReg.approvers.includes('S6Sec_Con'),
+    ownReg.approvers.join(','));
+  await sql`UPDATE registrations SET approvers = ARRAY['S6Head_Con', 'S6Sec_Con'] WHERE id = ${own.id}`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6sec', body: { id: own.id, approve: true } });
+  ok('nobody approves a claim made with their own address', r.status === 403 && r.data.error === 'OWN_REQUEST', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6sec' });
+  ok('...and it is not in their queue', !r.data.requests.some((q) => q.id === own.id));
+  ok('...the member account still has no password',
+    !(await sql`SELECT password_hash FROM users WHERE username = 'S6Member_Con'`)[0].password_hash);
+  await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: own.id, approve: false } });
+
+  // The legitimate road still works: a member's claim, approved by their head.
+  const legit = await claim('S6Member_Con', 's6member@example.test');
+  r = await call(usersApi, '/api/users?do=registrations', { as: 's6head' });
+  ok('a member\'s claim is in their head\'s queue', r.data.requests.some((q) => q.id === legit.id));
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 's6head', body: { id: legit.id, approve: true } });
+  ok('...and the head approves it', r.status === 200 && r.data.username === 'S6Member_Con', JSON.stringify(r.data));
+  r = await call(authApi, '/api/auth?do=login', { method: 'POST', body: { username: 'S6Member_Con', password: 'takeOver99' } });
+  ok('...after which the member signs in', r.status === 200, r.data.error);
+
+  // (b) An invitation cannot be pointed away from an address the owner proved.
+  await addUser('S6Owner_Con', 'inner', { pw: true, email: 'owner@example.test', verified: true });
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', allowReset: true } });
+  ok('an unlocked reset mails the owner\'s proved address',
+    r.status === 200 && r.data.invite?.ok === true && mailSent.at(-1)?.to[0] === 'owner@example.test', JSON.stringify(r.data.invite));
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', sendInvite: true, email: 'attacker@example.test' } });
+  ok('the link CANNOT be resent to another address', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  ok('...nothing was mailed', mailSent.length === 0);
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: 'attacker@example.test' } });
+  ok('an admin CANNOT replace a proved address', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: '' } });
+  ok('...nor clear it', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', allowReset: true, email: 'attacker@example.test' } });
+  ok('...not even alongside a reset', r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', email: 'Owner@Example.test', displayName: 'S6 Owner' } });
+  ok('sending the same address back is fine', r.status === 200, JSON.stringify(r.data));
+  const [owner] = await sql`SELECT email, email_verified_at FROM users WHERE username = 'S6Owner_Con'`;
+  ok('...and it stays the proved address', owner.email === 'owner@example.test' && Boolean(owner.email_verified_at), JSON.stringify(owner));
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Owner_Con', sendInvite: true, email: 'owner@example.test' } });
+  ok('the link can be resent to the proved address', r.status === 200 && mailSent.at(-1)?.to[0] === 'owner@example.test', JSON.stringify(r.data));
+  // ...and a claim cannot do what the invitation may not.
+  r = await call(authApi, '/api/auth?do=setup', { method: 'POST', body: { username: 'S6Owner_Con', password: 'takeOver99', email: 'attacker@example.test' } });
+  ok('a claim on an account with a proved address must use that address',
+    r.status === 400 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(r.data));
+  // A claim that began before the owner proved an address is refused at approval.
+  await sql`UPDATE users SET email_verified_at = NULL WHERE username = 'S6Owner_Con'`;
+  const late = await claim('S6Owner_Con', 'attacker@example.test');
+  await sql`UPDATE users SET email = 'owner@example.test', email_verified_at = now() WHERE username = 'S6Owner_Con'`;
+  r = await call(usersApi, '/api/users?do=registration-decide', { method: 'POST', as: 'admin', body: { id: late.id, approve: true } });
+  ok('...and one begun before the address was proved is refused when approved',
+    late.status === 200 && r.status === 409 && r.data.error === 'EMAIL_MUST_MATCH_VERIFIED', JSON.stringify(late) + JSON.stringify(r.data));
+
+  // Somebody with no proved address: the admin still chooses where it goes.
+  await addUser('S6Fresh_Con', 'inner', { email: 'typo@example.test' });
+  mailSent.length = 0;
+  r = await call(usersApi, '/api/users?do=manage', { method: 'PATCH', as: 'admin', body: { username: 'S6Fresh_Con', sendInvite: true, email: 'fixed@example.test' } });
+  ok('with no proved address an admin may correct where the invitation goes',
+    r.status === 200 && mailSent.at(-1)?.to[0] === 'fixed@example.test', JSON.stringify(r.data));
+
+  // (c) The sign-in page's lookup says only what the next screen needs.
+  await sql`UPDATE users SET avatar = 'data:image/png;base64,AAAA' WHERE username = 'S6Member_Con'`;
+  r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'S6Member_Con' } });
+  ok('the signed-out lookup gives no photo', r.data.known === true && !('avatar' in r.data), JSON.stringify(r.data).slice(0, 160));
+  ok('...but still the name and whether a password is wanted', r.data.displayName === 'S6Member_Con' && r.data.needsSetup === false);
+  r = await call(authApi, '/api/auth?do=check', { method: 'POST', body: { username: 'S6Owner_Con' } });
+  ok('an unlocked reset reads the same as never having set one',
+    r.data.needsSetup === true && Object.keys(r.data).sort().join(',') === 'claimPending,displayName,known,needsSetup', JSON.stringify(r.data));
+
+  await sql`DELETE FROM registrations WHERE claim_of = ANY(${S6})`;
+  await sql`DELETE FROM sessions WHERE username = ANY(${S6})`;
+  await sql`DELETE FROM users WHERE username = ANY(${S6})`;
+  if (keptResend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = keptResend;
+  if (keptEnforce === undefined) delete process.env.EMAIL_REQUIRED; else process.env.EMAIL_REQUIRED = keptEnforce;
+}
+
+// ===========================================================================
+{
+  head('SEC-7. One-time codes, sign-in bursts and sign-up spam');
+  const { hashPassword } = await import('../lib/auth.js');
+  const { approveRegistration, expireStaleRegistrations } = await import('../lib/signup.js');
+  const keepResend = process.env.RESEND_API_KEY;
+  process.env.RESEND_API_KEY = 're_test_key';
+  const fromIp = (ip, path, body) => authApi(new Request('https://app.test' + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(ip ? { 'x-forwarded-for': `${ip}, 10.0.0.1` } : {}) },
+    body: JSON.stringify(body),
+  })).then(async (res) => ({ status: res.status, data: await res.json().catch(() => ({})) }));
+
+  const s7 = await hashPassword('sec7Right11');
+  await sql`
+    INSERT INTO users (username, nickname, display_name, access, department, active, password_hash, password_salt,
+                       email, email_verified_at)
+    VALUES ('Sec7_User', 'S7', 'Sec7_User', 'inner', 'content', true, ${s7.hash}, ${s7.salt}, 'sec7@example.test', now())
+    ON CONFLICT (username) DO UPDATE SET active = true, suspended = false, reset_allowed = false,
+      password_hash = EXCLUDED.password_hash, password_salt = EXCLUDED.password_salt,
+      email = EXCLUDED.email, email_verified_at = now()`;
+  await sql`DELETE FROM auth_throttle`;
+
+  // ---- (b) a burst of wrong passwords for one account --------------------
+  const burst = await Promise.all(Array.from({ length: 30 }, () =>
+    fromIp('203.0.113.7', '/api/auth?do=login', { username: 'Sec7_User', password: 'wrongGuess1' })));
+  const judged = burst.filter((x) => x.status === 401).length;
+  ok('thirty parallel wrong passwords: at most ten are even checked', judged <= 10 && judged >= 1, String(judged));
+  ok('...the rest are turned away before the password is looked at',
+    burst.filter((x) => x.status === 429 && x.data.error === 'TOO_MANY_ATTEMPTS' && x.data.retryAfter > 0).length === 30 - judged);
+  r = await fromIp('203.0.113.99', '/api/auth?do=login', { username: 'sec7_user', password: 'sec7Right11' });
+  ok('...and the account stays locked even for the right password, from anywhere', r.status === 429);
+  await sql`DELETE FROM auth_throttle WHERE key = 'login:user:sec7_user'`;
+  r = await fromIp('203.0.113.7', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('once the window passes the right password works', r.status === 200, JSON.stringify(r.data).slice(0, 80));
+  const [ipRow] = await sql`SELECT hits FROM auth_throttle WHERE key = 'login:ip:203.0.113.7'`;
+  ok('...the address keeps only its failures (the success gave its hit back)', ipRow?.hits === judged, String(ipRow?.hits));
+  ok('...and the account starts afresh',
+    (await sql`SELECT 1 FROM auth_throttle WHERE key = 'login:user:sec7_user'`).length === 0);
+
+  // ---- (b) password spraying: one address, many accounts -----------------
+  const spray = await Promise.all(Array.from({ length: 70 }, (_, i) =>
+    fromIp('198.51.100.5', '/api/auth?do=login', { username: `Spray_${i}`, password: 'Summer2026' })));
+  const sprayed = spray.filter((x) => x.status === 401).length;
+  ok('seventy accounts sprayed from one address: at most fifty are tried', sprayed <= 50 && sprayed >= 1, String(sprayed));
+  ok('...the others are refused', spray.filter((x) => x.status === 429).length === 70 - sprayed);
+  ok('...without counting against the accounts that were not tried',
+    (await sql`SELECT count(*)::int AS n FROM auth_throttle WHERE key LIKE 'login:user:spray\\_%' AND hits > 0`)[0].n === sprayed);
+  r = await fromIp('198.51.100.6', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('...and another address is not affected', r.status === 200);
+  r = await fromIp('', '/api/auth?do=login', { username: 'Sec7_User', password: 'sec7Right11' });
+  ok('with no client address (local runs) there is only the per-account limit', r.status === 200
+    && (await sql`SELECT count(*)::int AS n FROM auth_throttle WHERE key = 'login:ip:'`)[0].n === 0);
+  await sql`UPDATE users SET reset_allowed = true WHERE username = 'Sec7_User'`;
+  r = await fromIp('203.0.113.50', '/api/auth?do=login', { username: 'Sec7_User', password: 'whatever1' });
+  ok('a refusal that checked nothing (reset pending) costs nothing', r.status === 403
+    && (await sql`SELECT hits FROM auth_throttle WHERE key = 'login:user:sec7_user'`)[0]?.hits === 0
+    && (await sql`SELECT hits FROM auth_throttle WHERE key = 'login:ip:203.0.113.50'`)[0]?.hits === 0);
+  await sql`UPDATE users SET reset_allowed = false WHERE username = 'Sec7_User'`;
+
+  // ---- (a) parallel guesses on one reset code ----------------------------
+  await sql`DELETE FROM email_otps WHERE subject = 'Sec7_User'`;
+  mailSent.length = 0;
+  r = await fromIp('203.0.113.60', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  const s7Code = emCode();
+  ok('(a reset code was sent)', r.status === 200 && /^\d{6}$/.test(s7Code || ''));
+  const wrongs = Array.from({ length: 25 }, (_, i) => String((Number(s7Code) + 1 + i) % 1000000).padStart(6, '0'));
+  const guesses = await Promise.all(wrongs.map((code) =>
+    fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code, password: 'newPass2026' })));
+  const wrongN = guesses.filter((x) => x.data.error === 'CODE_WRONG').length;
+  ok('twenty-five parallel guesses on one code: exactly five are compared', wrongN === 5, String(wrongN));
+  ok('...the rest are told the code is locked', guesses.filter((x) => x.data.error === 'CODE_LOCKED').length === 20);
+  ok('...and the counter agrees', (await sql`SELECT attempts FROM email_otps WHERE subject = 'Sec7_User'`)[0].attempts === 5);
+  r = await fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: s7Code, password: 'newPass2026' });
+  ok('...after which even the right code is refused', r.status === 400 && r.data.error === 'CODE_LOCKED');
+
+  // ---- (a) one code, two right answers at once --------------------------
+  await sql`UPDATE email_otps SET created_at = now() - interval '2 hours', slot = NULL WHERE subject = 'Sec7_User'`;
+  mailSent.length = 0;
+  await fromIp('', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  const s7Code2 = emCode();
+  const twice = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+    fromIp('', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: s7Code2, password: `racePass${i}0` })));
+  ok('six parallel uses of one right code: exactly one works', twice.filter((x) => x.status === 200).length === 1,
+    twice.map((x) => x.status + (x.data.error || '')).join(','));
+
+  // ---- (a) cycling through fresh codes: limited per address ---------------
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('code:ip:192.0.2.77', now(), 30)`;
+  r = await fromIp('192.0.2.77', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: '123456', password: 'newPass2027' });
+  ok('one address cannot keep guessing codes across fresh ones', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS', r.data.error);
+  r = await fromIp('192.0.2.77', '/api/auth?do=register-verify', { id: 'reg_nothing', code: '123456' });
+  ok('...on sign-up codes either', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS', r.data.error);
+  r = await fromIp('192.0.2.78', '/api/auth?do=forgot-verify', { identifier: 'Sec7_User', code: '123456', password: 'newPass2027' });
+  ok('...while the account owner, elsewhere, is not locked out by it', r.status === 400 && r.data.error !== 'TOO_MANY_REQUESTS', r.data.error);
+
+  // ---- (c) per-address limits on mail-sending forms ----------------------
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('forgot:ip:192.0.2.9', now(), 20)`;
+  r = await fromIp('192.0.2.9', '/api/auth?do=forgot-send', { identifier: 'Sec7_User' });
+  ok('one address cannot keep asking for reset codes', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS' && r.data.retryAfter > 0);
+  const s7Reg = (over = {}) => ({ username: 'Sec7_Newbie', password: 'newbiePw11', nickname: 'ส', fullName: 'ส เจ็ด',
+    position: 'สมาชิก', email: 'sec7.newbie@example.test', department: 'content', unit: '', ...over });
+  await sql`INSERT INTO auth_throttle (key, window_start, hits) VALUES ('register:ip:192.0.2.9', now(), 30)`;
+  r = await fromIp('192.0.2.9', '/api/auth?do=register', s7Reg({ username: 'x' }));
+  ok('a sign-up form with a mistake is answered as before (and not counted)', r.status === 400 && r.data.error === 'BAD_USERNAME');
+  r = await fromIp('192.0.2.9', '/api/auth?do=register', s7Reg());
+  ok('one address cannot start endless sign-ups', r.status === 429 && r.data.error === 'TOO_MANY_REQUESTS');
+  ok('...and nothing was mailed or kept for it',
+    (await sql`SELECT count(*)::int AS n FROM registrations WHERE username = 'Sec7_Newbie'`)[0].n === 0);
+  r = await fromIp('192.0.2.10', '/api/auth?do=register', s7Reg());
+  ok('another address signs up as usual', r.status === 201 && r.data.id);
+
+  // ---- (c) unfinished sign-ups stop holding the place ----------------------
+  await sql`DELETE FROM registrations WHERE username LIKE 'Sec7\\_%'`;
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status, created_at) VALUES
+    ('reg_s7_old', 'Sec7_Stale', 'a@example.test', 'h', 's', 'unverified', now() - interval '2 hours'),
+    ('reg_s7_new', 'Sec7_Fresh', 'b@example.test', 'h', 's', 'unverified', now() - interval '5 minutes'),
+    ('reg_s7_pend', 'Sec7_Waiting', 'c@example.test', 'h', 's', 'pending', now() - interval '8 days'),
+    ('reg_s7_pnew', 'Sec7_Recent', 'd@example.test', 'h', 's', 'pending', now() - interval '1 day')`;
+  await sql`INSERT INTO notifications (id, username, task_id, kind, title, body)
+            VALUES ('n_reg_s7_pend_Jade_Pres', 'Jade_Pres', NULL, 'announce', 'S7', 'S7') ON CONFLICT DO NOTHING`;
+  r = await call(cronApi, '/api/cron', {});
+  const s7Left = Object.fromEntries((await sql`SELECT id, status FROM registrations WHERE id LIKE 'reg\\_s7\\_%'`).map((x) => [x.id, x.status]));
+  ok('the hourly run drops sign-ups left unverified for an hour', !s7Left.reg_s7_old && s7Left.reg_s7_new === 'unverified', JSON.stringify(s7Left));
+  ok('...and expires requests nobody decided in a week', s7Left.reg_s7_pend === 'expired' && s7Left.reg_s7_pnew === 'pending');
+  ok('...clearing the approvers\' bell for them',
+    (await sql`SELECT read_at FROM notifications WHERE id = 'n_reg_s7_pend_Jade_Pres'`)[0]?.read_at != null);
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status, created_at)
+            VALUES ('reg_s7_old2', 'Sec7_Stale', 'a@example.test', 'h', 's', 'unverified', now() - interval '3 hours')`;
+  r = await fromIp('', '/api/auth?do=register', s7Reg({ username: 'Sec7_Stale', email: 'stale@example.test' }));
+  ok('a sign-up clears stale ones itself, so an abandoned one does not hold its username until the cron',
+    r.status === 201, JSON.stringify(r.data));
+
+  // ---- (d) only the first person into an empty system becomes the admin ----
+  await sql`INSERT INTO registrations (id, username, email, password_hash, password_salt, status) VALUES
+    ('reg_s7_fa', 'Sec7_FirstA', 'fa@example.test', 'h', 's', 'pending'),
+    ('reg_s7_fb', 'Sec7_FirstB', 'fb@example.test', 'h', 's', 'pending')`;
+  const firsts = await Promise.all(['reg_s7_fa', 'reg_s7_fb'].map((id) =>
+    approveRegistration(sql, id, { by: null, access: 'admin', verified: true, firstRun: true })));
+  ok('with people already here, a "first run" approval makes nobody an admin',
+    firsts.every((x) => x.error === 'NOT_FIRST_RUN')
+    && (await sql`SELECT count(*)::int AS n FROM users WHERE username IN ('Sec7_FirstA', 'Sec7_FirstB')`)[0].n === 0);
+
+  const tidy = await expireStaleRegistrations(sql);
+  ok('(the sweep is idempotent)', tidy.dropped === 0 && tidy.expired === 0);
+  await sql`DELETE FROM registrations WHERE id LIKE 'reg\\_s7\\_%' OR username LIKE 'Sec7\\_%'`;
+  await sql`DELETE FROM notifications WHERE id = 'n_reg_s7_pend_Jade_Pres'`;
+  await sql`DELETE FROM email_otps WHERE subject = 'Sec7_User'`;
+  await sql`DELETE FROM sessions WHERE username = 'Sec7_User'`;
+  await sql`DELETE FROM users WHERE username = 'Sec7_User'`;
+  await sql`DELETE FROM auth_throttle`;
+  if (keepResend === undefined) delete process.env.RESEND_API_KEY; else process.env.RESEND_API_KEY = keepResend;
 }
 
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
