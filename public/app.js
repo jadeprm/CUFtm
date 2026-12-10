@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-09c';
+  var APP_VERSION = '2026-12-10a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];

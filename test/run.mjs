@@ -11741,6 +11741,9 @@ head('SEC-2. Document concurrency and archive integrity');
   ok('...and only one revival in the history',
     (await sql`SELECT count(*)::int AS n FROM doc_events WHERE doc_id = ${arcId} AND kind = 'revived'`)[0].n === 1);
 
+  // The same person bounced and revived it, so (SEC-1) the earlier approvals
+  // were taken back: walk it to the secretary again before sending.
+  await sec2ToSecretary(arcId);
   const [sentFile] = await sql`SELECT sha256 FROM doc_files WHERE doc_id = ${arcId} AND kind = 'signed'`;
   r = await call(docsApi, '/api/documents?do=send', { method: 'POST', as: arcSec, body: { id: arcId, to: 'ผู้รับ' } });
   const [arcSent] = await sql`SELECT drive_file_id, drive_sha256 FROM documents WHERE id = ${arcId}`;
