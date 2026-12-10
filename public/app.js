@@ -1010,6 +1010,9 @@
     if (S.lang === 'en' && !window.STRINGS.en) { ensureLang('en', renderEmailGate); return; }
     var n = gateNotice();
     var email = h('input', { type: 'email', autocomplete: 'email', value: S.user.email || '' });
+    // The account's password: whoever proves an address can reset the
+    // password through it, so a session alone is not enough.
+    var gatePw = h('input', { type: 'password', autocomplete: 'current-password', required: true });
     var signOut = h('button', { type: 'button', class: 'link', text: t('emSignOut'), onclick: function () {
       api('/api/auth?do=logout', { method: 'POST' }).then(function () { location.reload(); });
     } });
@@ -1019,10 +1022,11 @@
       if (sendBtn.disabled) return;
       sendBtn.disabled = true;
       var addr = email.value.trim();
-      api('/api/auth?do=email-send', { method: 'POST', body: { email: addr } }).then(function () {
+      var pwNow = gatePw.value;
+      api('/api/auth?do=email-send', { method: 'POST', body: { email: addr, password: pwNow } }).then(function () {
         showGate([codeStep({
           title: t('emTitle'), sent: t('regCodeSent').replace('%s', addr),
-          resendUrl: '/api/auth?do=email-send', resendBody: function () { return { email: addr }; },
+          resendUrl: '/api/auth?do=email-send', resendBody: function () { return { email: addr, password: pwNow }; },
           verifyUrl: '/api/auth?do=email-verify', verifyBody: function (c) { return { email: addr, code: c }; },
           done: function (d) { S.user = d.user; afterSignIn(); },
           extra: [signOut],
@@ -1032,6 +1036,8 @@
     showGate([h('form', { onsubmit: askCode }, [
       h('h1', { text: t('emTitle') }), h('p', { class: 'hint', text: t('emWhy') }), n,
       field(t('regEmail'), email),
+      field(t('acctCurrent'), gatePw),
+      h('small', { class: 'hint', text: t('emPasswordHint') }),
       sendBtn, signOut,
     ])]);
   }
@@ -1190,11 +1196,15 @@
 
     function changeEmail(show) {
       var email = inp('email', t('regEmail'), { autocomplete: 'email' });
+      // Asked every time: the verified address is where a password reset
+      // goes, so changing it must take more than a signed-in session.
+      var emPw = inp('password', t('acctCurrent'), { autocomplete: 'current-password' });
       var send = h('button', { type: 'button', class: 'btn primary', text: t('emSend') });
       send.addEventListener('click', function () {
         var addr = email.value.trim(); if (!addr) return;
+        if (!emPw.value) { say('err', t('emPasswordHint')); emPw.focus(); return; }
         send.disabled = true;
-        api('/api/auth?do=email-send', { method: 'POST', body: { email: addr } }).then(function () {
+        api('/api/auth?do=email-send', { method: 'POST', body: { email: addr, password: emPw.value } }).then(function () {
           var code = inp('text', t('regCode'), { inputmode: 'numeric', maxlength: '6', autocomplete: 'one-time-code' });
           var ok = h('button', { type: 'button', class: 'btn primary', text: t('regVerify') });
           ok.addEventListener('click', function () {
@@ -1207,7 +1217,7 @@
           show([code, ok]);
         }).catch(function (err) { send.disabled = false; fail(err); });
       });
-      show([email, send]);
+      show([email, emPw, h('small', { class: 'hint', text: t('emPasswordHint') }), send]);
       email.focus();
     }
 
@@ -12298,7 +12308,7 @@
           lines.push(h('div', { style: 'color:var(--danger)', text: '⚠ ' + t('driveSweepFailed')
             .replace('%n', String(sw.failed.length)) + ' ' + driveReasonText(sw.failed[0]) }));
         }
-        if (d.driveMayConnect && ((d.docsWaitingToArchive || 0) + (d.papersHere || 0) + (d.docsNotYetPurged || 0) > 0)) {
+        if ((d.driveMaySweep || d.driveMayConnect) && ((d.docsWaitingToArchive || 0) + (d.papersHere || 0) + (d.docsNotYetPurged || 0) > 0)) {
           var sweepBtn = h('button', {
             class: 'btn sm', text: t('driveSweepNow'),
             onclick: function (e) {

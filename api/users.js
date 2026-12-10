@@ -11,7 +11,7 @@ import {
   CIRCLES, CIRCLE_KEYS, isCircle, inCircle, circleByKey, isMadeGroup,
   makeCircleKey, pinnedState,
 } from '../lib/circles.js';
-import { renameUser, USERNAME_SHAPE } from '../lib/rename.js';
+import { renameUser, USERNAME_SHAPE, usernameRetired, retireUsername } from '../lib/rename.js';
 import { unlinkDrive } from '../lib/googlecal.js';
 import { driveStatus } from '../lib/drive.js';
 import { archiveGraceDays, sweepToDrive } from '../lib/docarchive.js';
@@ -280,8 +280,8 @@ async function handler(request) {
   /**
    * Who may set a chair's secretary:
    *   - admin: for anybody;
-   *   - co-admin: for anybody except an Admin account (a co-admin making
-   *     somebody the admin's secretary would hand them the admin's desk);
+   *   - co-admin: for anybody except an Admin or another co-admin (making
+   *     somebody their secretary would hand over that person's desk);
    *   - editor (ประธานฝ่าย) and above: for themselves only.
    * Removing your own secretary is always allowed.
    */
@@ -293,7 +293,12 @@ async function handler(request) {
     }
     if (me.access === ACCESS.ADMIN) return null;
     if (me.access === ACCESS.COADMIN) {
-      return principalUser.access === ACCESS.ADMIN ? 'COADMIN_CANNOT_TOUCH_ADMIN' : null;
+      // Same line cannotActOn draws: a co-admin acts on editors only. Making
+      // somebody another co-admin's all-scope secretary hands over that
+      // co-admin's desk just as surely as doing it to the admin would.
+      if (principalUser.access === ACCESS.ADMIN) return 'COADMIN_CANNOT_TOUCH_ADMIN';
+      if (principalUser.access === ACCESS.COADMIN) return 'COADMIN_CANNOT_TOUCH_COADMIN';
+      return null;
     }
     return 'EDITORS_CANNOT_MANAGE_ACCOUNTS';
   };
@@ -573,7 +578,11 @@ async function handler(request) {
       // when — so the page can offer to connect, or to disconnect.
       driveByButton: drive.byButton,
       driveLinkedAt: (await sql`SELECT value FROM meta WHERE key = 'drive_linked_at'`)[0]?.value || null,
-      driveMayConnect: canManageAccounts(me),
+      // Connecting, reconnecting and disconnecting the archive decide whose
+      // Google account holds the committee's papers: the admin's call alone.
+      // Moving what is waiting into it is routine and stays with co-admins.
+      driveMayConnect: me.access === ACCESS.ADMIN,
+      driveMaySweep: canManageAccounts(me),
       driveFolder: drive.folder,
       drivePinnedFolder: drive.pinnedFolder,
       archiveGraceDays: archiveGraceDays(),
@@ -814,8 +823,29 @@ async function handler(request) {
 
     if (body.suspended !== undefined) {
       const suspended = Boolean(body.suspended);
-      await sql`UPDATE users SET suspended = ${suspended}, updated_at = now()
-                WHERE username = ${target.username}`;
+      if (suspended) {
+        /**
+         * Suspending the last working admin locks everybody out of the
+         * admin page just as surely as demoting them would, so the same
+         * guard applies, and inside the same statement: the admin rows are
+         * locked first, so two admins suspending each other at once cannot
+         * both see the other as still there.
+         */
+        const done = await sql`
+          WITH admins AS (
+            SELECT username FROM users
+            WHERE access = 'admin' AND active = true AND suspended = false
+            ORDER BY username FOR UPDATE)
+          UPDATE users SET suspended = true, updated_at = now()
+          WHERE username = ${target.username}
+            AND (access <> 'admin' OR active = false OR suspended = true
+                 OR (SELECT count(*) FROM admins WHERE username <> ${target.username}) > 0)
+          RETURNING username`;
+        if (!done.length) return json({ error: 'LAST_ADMIN' }, 400);
+      } else {
+        await sql`UPDATE users SET suspended = false, updated_at = now()
+                  WHERE username = ${target.username}`;
+      }
       if (suspended) await sql`DELETE FROM sessions WHERE username = ${target.username}`;
       sets.push(suspended ? 'suspended' : 'restored');
     }
@@ -945,15 +975,23 @@ async function handler(request) {
        * this, one careless demotion locks everybody out of the admin page with
        * no way back in from inside the app.
        */
-      if (target.access === ACCESS.ADMIN && wanted !== ACCESS.ADMIN) {
-        const [{ count }] = await sql`
-          SELECT count(*)::int AS count FROM users
-          WHERE access = 'admin' AND active = true AND suspended = false`;
-        if (count <= 1) return json({ error: 'LAST_ADMIN' }, 400);
-      }
-
-      await sql`UPDATE users SET access = ${wanted}, updated_at = now()
-                WHERE username = ${target.username}`;
+      /**
+       * The check is part of the UPDATE, with the admin rows locked first,
+       * rather than a count read beforehand: two admins demoting each other
+       * at the same moment would otherwise both read "two admins" and both
+       * go ahead.
+       */
+      const done = await sql`
+        WITH admins AS (
+          SELECT username FROM users
+          WHERE access = 'admin' AND active = true AND suspended = false
+          ORDER BY username FOR UPDATE)
+        UPDATE users SET access = ${wanted}, updated_at = now()
+        WHERE username = ${target.username}
+          AND (access <> 'admin' OR ${wanted} = 'admin' OR active = false OR suspended = true
+               OR (SELECT count(*) FROM admins WHERE username <> ${target.username}) > 0)
+        RETURNING username`;
+      if (!done.length) return json({ error: 'LAST_ADMIN' }, 400);
 
       sheetPlan = { ...(sheetPlan || {}), access: wanted };
       sets.push(`access level: ${wanted}`);
@@ -1023,7 +1061,20 @@ async function handler(request) {
     kept.documents = docs[0].n;
     await sql`UPDATE documents SET created_by = ${me.username} WHERE created_by = ${target.username}`;
 
+    /**
+     * The name is retired before anything else goes. Signing steps, meeting
+     * seats and the like keep naming the person (that is the record), and
+     * nothing must ever let somebody else answer to that name: they would
+     * inherit the pending signatures and every right that came with it.
+     */
+    await retireUsername(sql, target.username, me.username);
+
     // Everything that is only about them, gone before the row itself.
+    // The standing powers too: nobody signs for, or as the delegate of, an
+    // account that no longer exists, and an oversight seat is not a record.
+    await sql`DELETE FROM signature_delegates
+              WHERE owner = ${target.username} OR delegate = ${target.username}`;
+    await sql`DELETE FROM pres_oversight WHERE username = ${target.username}`;
     await sql`DELETE FROM task_people WHERE username = ${target.username}`;
     await sql`DELETE FROM event_people WHERE username = ${target.username}`;
     await sql`DELETE FROM reminders_sent WHERE username = ${target.username}`;
@@ -1074,6 +1125,7 @@ async function handler(request) {
     if (!/^[A-Za-z0-9_.-]{3,64}$/.test(username)) return json({ error: 'BAD_USERNAME' }, 400);
     const [clash] = await sql`SELECT username FROM users WHERE lower(username) = ${username.toLowerCase()}`;
     if (clash) return json({ error: 'USERNAME_TAKEN', username: clash.username }, 409);
+    if (await usernameRetired(sql, username)) return json({ error: 'USERNAME_RETIRED' }, 409);
 
     const nickname = String(body.nickname ?? '').trim().slice(0, 60);
     if (!nickname) return json({ error: 'NICKNAME_REQUIRED' }, 400);
@@ -1493,6 +1545,7 @@ async function handler(request) {
 
   if (request.method === 'POST' && action === 'drive-unlink') {
     if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+    if (me.access !== ACCESS.ADMIN) return json({ error: 'ONLY_ADMIN_LINKS_DRIVE' }, 403);
     await unlinkDrive(sql);
     forgetOrg();
     return json({ ok: true });
@@ -1532,6 +1585,11 @@ async function handler(request) {
       SELECT username FROM users
       WHERE lower(username) = ${to.toLowerCase()} AND username <> ${from}`;
     if (clash) return json({ error: 'USERNAME_TAKEN', username: clash.username }, 409);
+    // A deleted account's name stays retired; changing only the case of a
+    // live account's own name is not taking anybody else's.
+    if (to.toLowerCase() !== from.toLowerCase() && await usernameRetired(sql, to)) {
+      return json({ error: 'USERNAME_RETIRED' }, 409);
+    }
 
     const result = await renameUser(sql, from, to);
 
