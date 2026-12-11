@@ -11,6 +11,11 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-11 (a) — ฝ่ายประชาสัมพันธ์: renamed หน่วย and Production · version `2026-12-11a`
+
+* Asked for by the PR team: **PR & Media Relations → Media Relations**, **Content Creative & Short Video → Content Creative**, **Photo & Video → Photographer**, and a new **Production** หน่วย (`lib/departments.js`).
+* There is no rename button for a หน่วย (the admin page only adds and puts away), so the old names live in `RENAMED_UNITS`: `matchUnit` reads an old name as the new one, and every migration moves `unit` on users, registrations, documents, tasks and space_departments, and drops any `org_units` overlay row under an old name (`renameUnits` in `lib/db.js`). `SCHEMA_VERSION` `2026-12-11-pr-units`.
+
 ## 2026-12-10 (a) — security sweep: ten fixes from the whole-site audit · version `2026-12-10a`
 
 Merged from PRs #1–#10 (`claude/sec-1` … `claude/sec-10`); each PR description has the detail. New test sections SEC-1 … SEC-10 at the end of `test/run.mjs`. `SCHEMA_VERSION` is `2026-12-10-security-sweep` (new tables `auth_throttle`, `register_locks`, `retired_usernames`; new columns `documents.drive_sha256`, `doc_steps.ext_resent_at`).

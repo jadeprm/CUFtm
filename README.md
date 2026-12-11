@@ -359,7 +359,7 @@ The webhook URL is public and its address is guessable, so **every** incoming ca
 
 ## Sections inside a department
 
-อำนวยการ is three real departments — อำนวยการ 1, 2 and 3 — because each has its own head and your roster sheet files people that way. Everywhere else the org chart's sub-groups are **sections**: สถานที่, พัสดุ, ยานพาหนะและประสาน ปอ.พ., CSO and Green Guide inside อำนวยการ 2; Stage and กิจกรรม inside เนื้อหา; Admin, Graphic Design, Photo & Video and Content Creative inside ประชาสัมพันธ์.
+อำนวยการ is three real departments — อำนวยการ 1, 2 and 3 — because each has its own head and your roster sheet files people that way. Everywhere else the org chart's sub-groups are **sections**: สถานที่, พัสดุ, ยานพาหนะและประสาน ปอ.พ., CSO and Green Guide inside อำนวยการ 2; Stage and กิจกรรม inside เนื้อหา; Media Relations, Admin, Content Creative, Graphic Design, Photographer and Production inside ประชาสัมพันธ์.
 
 A section is a level of **filing, not of authority**. Putting a task in สถานที่ changes nothing about who can see or edit it — that is still decided by the department. What it gives you is a shorter list: a chip on the card, a line in the read view, and a filter next to the department one, so the head of อำนวยการ 2 can look at สถานที่ alone instead of all thirty-odd tasks at once.
 
