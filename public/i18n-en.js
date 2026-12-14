@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-11a';
+window.STRINGS_EN_VERSION = '2026-12-14a';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -2008,6 +2008,7 @@ Object.assign(window.STRINGS, {
     driveSweepNow: 'Move to Drive now',
     driveSweeping: 'Moving…',
     driveSweepDone: 'Moved %d documents and %p meeting files to Drive',
+    driveSweepPublished: ' · %n set to public view',
     driveSweepLast: 'Last run %t: %d documents · %p meeting files moved',
     driveSweepFailed: '%n could not be moved:',
     driveWhyRefused: 'Google Drive refused the upload — try disconnecting and connecting again, or check the pinned folder is still writable',

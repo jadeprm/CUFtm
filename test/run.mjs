@@ -249,6 +249,14 @@ globalThis.fetch = async (url, init) => {
     driveFolders.set(id, { name: meta.name });
     return new Response(JSON.stringify({ id }), { status: 200 });
   }
+  if (String(url).match(/\/drive\/v3\/files\/[^/]+\/permissions/) && init && init.method === 'POST') {
+    const id = decodeURIComponent(String(url).split('/drive/v3/files/')[1].split('/permissions')[0]);
+    const f = driveFiles.get(id);
+    if (!f) return new Response('{"error":"notFound"}', { status: 404 });
+    f.permissions = f.permissions || [];
+    f.permissions.push(JSON.parse(String(init.body || '{}')));
+    return new Response(JSON.stringify({ id: 'anyoneWithLink' }), { status: 200 });
+  }
   if (String(url).includes('/drive/v3/files/')) {
     const id = String(url).split('/drive/v3/files/')[1].split('?')[0];
     const f = driveFiles.get(id);
@@ -13192,6 +13200,112 @@ head('DRIVE-1. Re-linked Drive token refresh across lambdas, OAuth client preced
     }
     await sql`DELETE FROM documents WHERE id = 'doc_drv_reg'`;
     await sql`DELETE FROM oauth_states`;
+    await sql`DELETE FROM meta WHERE key IN ('drive_refresh', 'drive_linked_at', 'drive_last_sweep')`;
+  }
+}
+
+head('DRIVE-2. Public view-by-link permissions on Drive upload and backfill of existing archived files');
+{
+  const { forgetOrg } = await import('../lib/db.js');
+  const { setStoredDriveToken, archiveFile } = await import('../lib/drive.js');
+  const { seal: sealPub } = await import('../lib/googlecal.js');
+
+  const savedEnv = {
+    GOOGLE_SIGNIN_CLIENT_ID: process.env.GOOGLE_SIGNIN_CLIENT_ID,
+    GOOGLE_SIGNIN_CLIENT_SECRET: process.env.GOOGLE_SIGNIN_CLIENT_SECRET,
+    GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID,
+    GOOGLE_OAUTH_CLIENT_SECRET: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
+    GOOGLE_DRIVE_REFRESH_TOKEN: process.env.GOOGLE_DRIVE_REFRESH_TOKEN,
+    GOOGLE_TOKEN_KEY: process.env.GOOGLE_TOKEN_KEY,
+  };
+
+  process.env.GOOGLE_SIGNIN_CLIENT_ID = 'pub-signin-id';
+  process.env.GOOGLE_SIGNIN_CLIENT_SECRET = 'pub-signin-sec';
+  process.env.GOOGLE_TOKEN_KEY = 'drive-pub-test-key';
+  delete process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
+  delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+  delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+  try {
+    await sql`
+      INSERT INTO meta (key, value) VALUES ('drive_refresh', ${sealPub('rt-pub-test')})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    forgetOrg();
+    setStoredDriveToken('rt-pub-test');
+
+    // 1. Newly uploaded file grants anyone/reader permission automatically
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+    const uploaded = await archiveFile(pdfBytes, { name: 'public-new.pdf' });
+    const uploadedFile = driveFiles.get(uploaded.id);
+    ok('newly uploaded Drive file receives anyone/reader public permission',
+      uploaded.ok === true
+      && uploaded.public === true
+      && (uploadedFile?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader'),
+      JSON.stringify({ uploaded, permissions: uploadedFile?.permissions }));
+
+    // 2. Existing archived doc and meeting file with drive_public = FALSE are reported in health
+    //    and made public in bulk by drive-sweep
+    driveFiles.set('drv_old_doc', { name: 'old-doc.pdf', size: 123 });
+    driveFiles.set('drv_old_paper', { name: 'old-paper.pdf', size: 456 });
+    await sql`DELETE FROM documents WHERE id IN ('doc_drv_old', 'doc_drv_lazy')`;
+    await sql`DELETE FROM meetings WHERE id = 'mtg_drv_pub'`;
+
+    await sql`
+      INSERT INTO documents (id, title, created_by, stage, sent_at, archived_at, drive_file_id, drive_url, drive_public)
+      VALUES ('doc_drv_old', 'DRV2 เอกสารเดิมใน Drive', 'Jade_Pres', 'sent', now(), now(),
+              'drv_old_doc', 'https://drive.google.com/file/d/drv_old_doc/view', false)`;
+    await sql`
+      INSERT INTO meetings (id, title, meets_on, created_by)
+      VALUES ('mtg_drv_pub', 'DRV2 ประชุม', '2026-12-20', 'Jade_Pres')`;
+    await sql`
+      INSERT INTO meeting_files (id, meeting_id, name, added_by, drive_file_id, drive_url, drive_public)
+      VALUES ('mf_drv_old', 'mtg_drv_pub', 'old-paper.pdf', 'Jade_Pres',
+              'drv_old_paper', 'https://drive.google.com/file/d/drv_old_paper/view', false)`;
+
+    const healthBefore = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+    ok('health reports unpublished existing Drive files in driveNotPublic',
+      healthBefore.status === 200 && Number(healthBefore.data.driveNotPublic) >= 2,
+      JSON.stringify({ driveNotPublic: healthBefore.data.driveNotPublic }));
+
+    const sweep = await call(usersApi, '/api/users?do=drive-sweep', { method: 'POST', as: 'admin' });
+    const [oldDocAfter] = await sql`SELECT drive_public FROM documents WHERE id = 'doc_drv_old'`;
+    const [oldPaperAfter] = await sql`SELECT drive_public FROM meeting_files WHERE id = 'mf_drv_old'`;
+    const healthAfter = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+    ok('drive-sweep backfills public permission onto existing Drive files and clears driveNotPublic',
+      sweep.status === 200
+      && sweep.data.published >= 2
+      && oldDocAfter?.drive_public === true
+      && oldPaperAfter?.drive_public === true
+      && (driveFiles.get('drv_old_doc')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader')
+      && (driveFiles.get('drv_old_paper')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader')
+      && Number(healthAfter.data.driveNotPublic) === 0,
+      JSON.stringify({ sweep: sweep.data, oldDocAfter, oldPaperAfter, afterNotPub: healthAfter.data.driveNotPublic }));
+
+    // 3. Opening an un-published archived doc lazily makes it public
+    driveFiles.set('drv_lazy_doc', { name: 'lazy-doc.pdf', size: 111 });
+    await sql`
+      INSERT INTO documents (id, title, created_by, stage, sent_at, archived_at, drive_file_id, drive_url, drive_public)
+      VALUES ('doc_drv_lazy', 'DRV2 เอกสารเปิดอ่านแล้วแชร์อัตโนมัติ', 'Jade_Pres', 'sent', now(), now(),
+              'drv_lazy_doc', 'https://drive.google.com/file/d/drv_lazy_doc/view', false)`;
+    const opened = await call(docsApi, '/api/documents?id=doc_drv_lazy', { as: 'admin' });
+    const [lazyAfter] = await sql`SELECT drive_public FROM documents WHERE id = 'doc_drv_lazy'`;
+    ok('opening an archived doc with drive_public = false lazily shares it publicly',
+      opened.status === 200
+      && lazyAfter?.drive_public === true
+      && (driveFiles.get('drv_lazy_doc')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader'),
+      JSON.stringify({ status: opened.status, lazyAfter, perms: driveFiles.get('drv_lazy_doc')?.permissions }));
+  } finally {
+    driveFiles.delete('drv_old_doc');
+    driveFiles.delete('drv_old_paper');
+    driveFiles.delete('drv_lazy_doc');
+    setStoredDriveToken(null);
+    forgetOrg();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await sql`DELETE FROM documents WHERE id IN ('doc_drv_old', 'doc_drv_lazy')`;
+    await sql`DELETE FROM meetings WHERE id = 'mtg_drv_pub'`;
     await sql`DELETE FROM meta WHERE key IN ('drive_refresh', 'drive_linked_at', 'drive_last_sweep')`;
   }
 }

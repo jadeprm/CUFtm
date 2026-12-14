@@ -597,6 +597,7 @@ async function handler(request) {
       SELECT coalesce(sum(byte_size) FILTER (WHERE bytes IS NOT NULL), 0)::bigint AS bytes,
              count(*) FILTER (WHERE bytes IS NOT NULL)::int AS here,
              count(*) FILTER (WHERE drive_url IS NOT NULL)::int AS "inDrive",
+             count(*) FILTER (WHERE drive_file_id IS NOT NULL AND drive_public = FALSE)::int AS "notYetPublic",
              count(*) FILTER (WHERE link_url <> '')::int AS links
       FROM meeting_files`;
 
@@ -606,7 +607,8 @@ async function handler(request) {
              count(*) FILTER (WHERE drive_file_id IS NOT NULL)::int AS archived,
              count(*) FILTER (WHERE drive_file_id IS NOT NULL
                                 AND EXISTS (SELECT 1 FROM doc_files f
-                                            WHERE f.doc_id = documents.id))::int AS notYetPurged
+                                            WHERE f.doc_id = documents.id))::int AS notYetPurged,
+             count(*) FILTER (WHERE drive_file_id IS NOT NULL AND drive_public = FALSE)::int AS "notYetPublic"
       FROM documents`;
 
     const [driveSweep] = await sql`SELECT value FROM meta WHERE key = 'drive_last_sweep'`;
@@ -640,6 +642,7 @@ async function handler(request) {
       docsWaitingToArchive: Number(flow?.waiting || 0),
       docsArchived: Number(flow?.archived || 0),
       docsNotYetPurged: Number(flow?.notYetPurged || 0),
+      driveNotPublic: Number(flow?.notYetPublic || 0) + Number(papers?.notYetPublic || 0),
       lineCharged: charges,
       lineDigestOptIn: optedIn,
       lineQuota: Number(process.env.LINE_MONTHLY_QUOTA || 300),

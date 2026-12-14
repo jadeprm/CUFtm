@@ -26,6 +26,7 @@ import {
 import { sendMail } from '../lib/mail.js';
 import { externalSignEmailHtml, externalEmailChangedHtml } from '../lib/templates.js';
 import { archiveDocument } from '../lib/docarchive.js';
+import { driveConfigured, makePublic } from '../lib/drive.js';
 import { sendToMany, unreadCount } from '../lib/push.js';
 import { lineConfigured, push as linePush, pageLink } from '../lib/line.js';
 import { flex, listBubble } from '../lib/lineflex.js';
@@ -476,6 +477,14 @@ async function oneDocument(sql, me, id) {
       kind: cleanKind(b.kind),
     }));
 
+  if (doc.drive_file_id && !doc.drive_public && driveConfigured()) {
+    const pub = await makePublic(doc.drive_file_id).catch(() => ({ ok: false }));
+    if (pub.ok) {
+      await sql`UPDATE documents SET drive_public = TRUE WHERE id = ${doc.id}`.catch(() => {});
+      doc.drive_public = true;
+    }
+  }
+
   return json({
     document: shapeDoc(doc),
     steps: steps.map((st) => {
@@ -592,7 +601,13 @@ async function downloadFile(sql, me, id, kind, { forceDownload = false } = {}) {
   const buffer = toBuffer(row?.bytes);
   if (!buffer) {
     // Cleared after archiving: the copy in Drive is the one that exists now.
-    if (doc.drive_url) return json({ error: 'ARCHIVED', driveUrl: doc.drive_url }, 410);
+    if (doc.drive_url) {
+      if (doc.drive_file_id && !doc.drive_public && driveConfigured()) {
+        const pub = await makePublic(doc.drive_file_id).catch(() => ({ ok: false }));
+        if (pub.ok) await sql`UPDATE documents SET drive_public = TRUE WHERE id = ${doc.id}`.catch(() => {});
+      }
+      return json({ error: 'ARCHIVED', driveUrl: doc.drive_url }, 410);
+    }
     // Cleared on rejection: the record survives so the reason can be read.
     if (doc.stage === 'rejected' && want !== 'source') {
       return json({ error: 'REJECTED_FILE_REMOVED' }, 410);
@@ -1842,7 +1857,7 @@ async function revive(sql, me, body) {
     await sql`
       UPDATE documents SET stage = ${stage}, updated_at = now(),
         finished_at = ${stage === 'done' ? new Date().toISOString() : null},
-        drive_file_id = NULL, drive_url = NULL, archived_at = NULL, drive_sha256 = NULL
+        drive_file_id = NULL, drive_url = NULL, archived_at = NULL, drive_sha256 = NULL, drive_public = FALSE
       WHERE id = ${doc.id} AND stage = 'reviving'`;
   } catch (error) {
     await sql`UPDATE documents SET stage = 'rejected' WHERE id = ${doc.id} AND stage = 'reviving'`
@@ -2051,7 +2066,7 @@ async function reject(sql, me, body, request = null) {
   const stopped = await sql`
     UPDATE documents SET stage = 'rejected', updated_at = now(),
                          drive_file_id = NULL, drive_url = NULL, archived_at = NULL,
-                         drive_sha256 = NULL
+                         drive_sha256 = NULL, drive_public = FALSE
     WHERE id = ${doc.id} AND stage <> 'rejected' AND stage <> 'sent' AND sent_at IS NULL
     RETURNING id`;
   if (!stopped.length) {
@@ -3065,7 +3080,7 @@ async function extAct(sql, request, body) {
     // As in reject: a Drive copy of the file being thrown away is forgotten.
     await sql`UPDATE documents SET stage = 'rejected', updated_at = now(),
                                    drive_file_id = NULL, drive_url = NULL, archived_at = NULL,
-                                   drive_sha256 = NULL
+                                   drive_sha256 = NULL, drive_public = FALSE
               WHERE id = ${doc.id}`;
     await note(sql, doc.id, 'rejected', null, `${extLabel}: ${comment}`, { actor: extLabel, request });
 

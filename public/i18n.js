@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-11a';
+window.STRINGS_VERSION = '2026-12-14a';
 
 window.STRINGS = {
   th: {
@@ -2031,6 +2031,7 @@ window.STRINGS = {
     driveSweepNow: 'ย้ายเข้า Drive ตอนนี้',
     driveSweeping: 'กำลังย้าย…',
     driveSweepDone: 'ย้ายเอกสารเข้า Drive แล้ว %d ฉบับ · ไฟล์ประกอบการประชุม %p ไฟล์',
+    driveSweepPublished: ' · เปิดสาธารณะแล้ว %n ไฟล์',
     driveSweepLast: 'รอบล่าสุด %t: ย้ายเอกสาร %d ฉบับ · ไฟล์ประชุม %p ไฟล์',
     driveSweepFailed: 'ย้ายไม่สำเร็จ %n รายการ:',
     driveWhyRefused: 'Google Drive ปฏิเสธการอัปโหลด — ลองตัดการเชื่อมต่อแล้วเชื่อมใหม่ หรือตรวจว่าโฟลเดอร์ที่ระบุไว้ยังเขียนได้',
