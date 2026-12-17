@@ -11,6 +11,12 @@ The rule the zips existed to enforce still holds and is now the reason the singl
 **Working on this in a new container:** copy `Downloads/CUFtm-clean` across, `npm install`, create the `fairv2` database, and run `node srv2.mjs` — `dev-tests/neon-local.mjs` points the Neon driver at the local Postgres. The suites call `chromium.launch()` with no path, so they use whatever Chromium Playwright has — they used to name `/opt/pw-browsers/chromium-1194/...` and stopped working the day the container shipped a different build (19 November).
 
 
+## 2026-12-17 (a) — ออกประกาศ: a document with no recipient, signed by the ประธานโครงการ only · version `2026-12-17a`
+
+* **New third choice under "ใครเป็นคนส่งเอกสารให้ผู้รับ": ออกประกาศ** (`sendMode: 'announce'`, stored in `documents.send_mode`). No ส่งถึง field, no address, no secretariat check, no chain of heads: `proposeChain` offers only the ประธานโครงการ (or, when the ประธานโครงการ writes it, their own author step) and then the writer as the publishing step. The "add signer" buttons are hidden.
+* `?do=create` refuses anything else before the publishing step with `ANNOUNCE_DIRECTOR_ONLY`. After the signature it comes back to the writer, whose button reads **ยืนยันว่าประกาศแล้ว**; numbering and the Drive archive work as for any other document.
+* Tests: §147.
+
 ## 2026-12-11 (a) — ฝ่ายประชาสัมพันธ์: renamed หน่วย and Production · version `2026-12-11a`
 
 * Asked for by the PR team: **PR & Media Relations → Media Relations**, **Content Creative & Short Video → Content Creative**, **Photo & Video → Photographer**, and a new **Production** หน่วย (`lib/departments.js`).

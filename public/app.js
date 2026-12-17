@@ -152,7 +152,7 @@
    * the profile page says so when the two disagree, which is what a
    * half-finished deployment looks like from the outside.
    */
-  var APP_VERSION = '2026-12-11a';
+  var APP_VERSION = '2026-12-17a';
 
   var errText = function (code) {
     var key = window.ERROR_KEYS[code];
@@ -4402,6 +4402,8 @@
       var recipient = h('input', { type: 'text', maxlength: '200', value: draft.recipient,
         placeholder: t('docRecipientPlaceholder') });
       recipient.addEventListener('input', function () { draft.recipient = recipient.value; });
+      // A ประกาศ goes to nobody in particular, so the field is not asked.
+      var recipientField = h('div', { class: 'field' }, [h('label', { text: t('docRecipient') }), recipient]);
 
       var prio = h('div', { class: 'seg wrap' }, PRIORITY_LIST.slice().reverse().map(function (p) {
         return h('button', {
@@ -4497,17 +4499,23 @@
       var sendBox = h('div', { class: 'field' });
       function drawSend() {
         clear(sendBox);
+        recipientField.hidden = draft.sendMode === 'announce';
         sendBox.appendChild(h('label', { text: t('docWhoSends') }));
         sendBox.appendChild(h('div', { class: 'seg wrap' }, [
-          ['secretary', 'docSendBySecretary'], ['self', 'docSendMyself'],
+          ['secretary', 'docSendBySecretary'], ['self', 'docSendMyself'], ['announce', 'docSendAnnounce'],
         ].map(function (pair) {
           return h('button', {
             type: 'button', class: draft.sendMode === pair[0] ? 'on' : '', text: t(pair[1]),
-            onclick: function () { draft.sendMode = pair[0]; drawSend(); },
+            onclick: function () {
+              draft.sendMode = pair[0];
+              if (pair[0] === 'announce') { draft.recipient = ''; recipient.value = ''; }
+              drawSend();
+            },
           });
         })));
         sendBox.appendChild(h('small', { class: 'field-hint',
-          text: t(draft.sendMode === 'self' ? 'docSendMyselfWhy' : 'docSendBySecretaryWhy') }));
+          text: t(draft.sendMode === 'self' ? 'docSendMyselfWhy'
+            : draft.sendMode === 'announce' ? 'docSendAnnounceWhy' : 'docSendBySecretaryWhy') }));
         if (draft.sendMode !== 'secretary') return;
 
         var inside = h('input', { type: 'checkbox', checked: draft.internalUnit });
@@ -4704,7 +4712,7 @@
         h('div', { class: 'field' }, [h('label', { text: t('docTitle') }), title]),
         fullNameBox,
         h('div', { class: 'field' }, [h('label', { text: t('docNote') }), note]),
-        h('div', { class: 'field' }, [h('label', { text: t('docRecipient') }), recipient]),
+        recipientField,
         h('div', { class: 'two' }, [
           h('div', { class: 'field' }, [h('label', { text: t('teamspace') }), deptSelect]),
           h('div', { class: 'field' }, [
@@ -5151,7 +5159,8 @@
           }) : null,
         ]),
         chainBox,
-        h('div', { class: 'chain-add-row' }, [
+        // A ประกาศ is signed by the ประธานโครงการ alone, so nobody is added.
+        draft.sendMode === 'announce' ? null : h('div', { class: 'chain-add-row' }, [
           h('button', {
             type: 'button', class: 'btn add-signer', text: '+ ' + t('docAddSigner'),
             onclick: function () {
@@ -5383,7 +5392,8 @@
               },
             }),
           ]) : h('p', { text: t('docNoNumberYet') }),
-          h('p', { text: t(draft.sendMode === 'self' ? 'docNextSelf' : 'docNextSecretary') }),
+          h('p', { text: t(draft.sendMode === 'self' ? 'docNextSelf'
+            : draft.sendMode === 'announce' ? 'docNextAnnounce' : 'docNextSecretary') }),
         ]),
       ]));
       footer.appendChild(h('button', {
@@ -5588,7 +5598,9 @@
         vRow(t('docWhoSends'), h('span', {}, [
           doc.sendMode === 'self'
             ? h('span', {}, [t('docSendMyself'), ' \u00b7 ', nameOf(doc.createdBy)])
-            : h('span', { text: t('docSendBySecretary') }),
+            : doc.sendMode === 'announce'
+              ? h('span', {}, [t('docSendAnnounce'), ' \u00b7 ', nameOf(doc.createdBy)])
+              : h('span', { text: t('docSendBySecretary') }),
           doc.internalUnit ? h('span', { class: 'chip unit', style: 'margin-left:6px', text: t('docInsideChula') }) : null,
         ])),
         doc.recipientEmail
@@ -5848,7 +5860,8 @@
       if (data.maySend) {
         footer.appendChild(h('button', {
           class: 'btn primary',
-          text: doc.sendMode === 'self' ? t('docConfirmSent') : t('docMarkSent'),
+          text: doc.sendMode === 'self' ? t('docConfirmSent')
+            : doc.sendMode === 'announce' ? t('docConfirmAnnounced') : t('docMarkSent'),
           onclick: function () {
             if (!confirm(t('docMarkSentSure'))) return;
             act('send', { to: doc.recipient });

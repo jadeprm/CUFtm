@@ -277,7 +277,7 @@ const shapeDoc = (d) => ({
   docNumber: d.doc_number || null,
   docTab: d.doc_tab || null,
   // Who posts it, and where to — see the send_mode column in lib/db.js.
-  sendMode: d.send_mode === 'self' ? 'self' : 'secretary',
+  sendMode: cleanSendMode(d.send_mode),
   recipientEmail: d.recipient_email || '',
   internalUnit: d.internal_unit === true,
 });
@@ -723,6 +723,11 @@ async function saveSignature(sql, me, body) {
 // Creating
 // ---------------------------------------------------------------------------
 
+/** 'secretary' (the default), 'self' (the writer sends it) or 'announce' (a ประกาศ: no recipient). */
+function cleanSendMode(value) {
+  return value === 'self' || value === 'announce' ? value : 'secretary';
+}
+
 async function propose(sql, me, body) {
   const rawOnBehalfOf = clean(body.onBehalfOf, 64);
   const onBehalfOf = rawOnBehalfOf && rawOnBehalfOf !== me.username ? rawOnBehalfOf : null;
@@ -741,7 +746,7 @@ async function propose(sql, me, body) {
   const rule = await secretaryRule(sql);
   const chain = proposeChain(effectiveUploader, {
     people, department, unit, parent,
-    sendMode: body.sendMode === 'self' ? 'self' : 'secretary',
+    sendMode: cleanSendMode(body.sendMode),
     secretaryPick: (options) => pickSecretary(options, { ...rule, department }),
   });
 
@@ -878,14 +883,14 @@ async function createDocument(sql, me, body, request = null) {
    * went out before the last signature would be the one mistake this whole
    * flow exists to prevent.
    */
-  const sendMode = body.sendMode === 'self' ? 'self' : 'secretary';
+  const sendMode = cleanSendMode(body.sendMode);
   const sending = steps.filter((st) => isSendingRole(st.role));
   if (sending.length !== 1 || !isSendingRole(steps[steps.length - 1].role)) {
     return json({ error: 'BAD_CHAIN_END' }, 400);
   }
   const lastStep = steps[steps.length - 1];
   const validSenders = onBehalfOf ? [me.username, onBehalfOf] : [me.username];
-  if (sendMode === 'self' && (lastStep.role !== 'sender' || !validSenders.includes(lastStep.username))) {
+  if (sendMode !== 'secretary' && (lastStep.role !== 'sender' || !validSenders.includes(lastStep.username))) {
     return json({ error: 'SENDER_MUST_BE_YOU' }, 400);
   }
   if (sendMode === 'secretary' && lastStep.role !== 'secretary') {
@@ -893,6 +898,17 @@ async function createDocument(sql, me, body, request = null) {
   }
   if (steps.slice(0, -1).some((st) => !APPROVAL_ROLES.includes(st.role))) {
     return json({ error: 'BAD_ROLE' }, 400);
+  }
+  /**
+   * A ประกาศ is signed by the ประธานโครงการ alone: one step before the
+   * publishing step, and it is the director's (or the uploader's own author
+   * step when the ประธานโครงการ is the one writing it).
+   */
+  if (sendMode === 'announce') {
+    const signing = steps.slice(0, -1);
+    if (signing.length !== 1 || !['director', 'author'].includes(signing[0].role)) {
+      return json({ error: 'ANNOUNCE_DIRECTOR_ONLY' }, 400);
+    }
   }
 
   /**

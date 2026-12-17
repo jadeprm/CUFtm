@@ -13034,5 +13034,29 @@ head('SEC-10. Bookings, nudges, ordinary agendas, meeting visibility, late repli
   await sql`DELETE FROM booking_requests WHERE host = 'U10Host'`;
 }
 
+head('147. ประกาศ: only the ประธานโครงการ signs, nobody receives it');
+{
+  r = await call(docsApi, '/api/documents?do=propose', { method: 'POST', as: 'merch', body: { department: 'merchant', sendMode: 'announce' } });
+  const anSteps = (r.data.steps || []);
+  ok('an announcement asks only the ประธานโครงการ, then the writer publishes it',
+    r.status === 200 && anSteps.length === 2 && anSteps[0].role === 'director' && anSteps[1].role === 'sender'
+      && anSteps[1].username === 'Kluayhom_HeadMerchant', JSON.stringify(anSteps.map((s) => [s.role, s.username])));
+  const anBody = (extra) => ({
+    title: 'ประกาศทดสอบ', pdf: anPdf, department: 'merchant', sendMode: 'announce',
+    steps: [...extra, ...anSteps.map((s) => ({ role: s.role, username: s.username,
+      mark: s.signs ? { page: 1, x: 0.6, y: 0.75, w: 0.25, h: 0.07 } : null }))],
+  });
+  const anPdf = await makePdf(1);
+  r = await call(docsApi, '/api/documents?do=create', { method: 'POST', as: 'merch',
+    body: anBody([{ role: 'deptHead', username: 'Jade_Pres', mark: { page: 1, x: 0.1, y: 0.1, w: 0.2, h: 0.05 } }]) });
+  ok('...and nobody else can be added to it', r.status === 400 && r.data.error === 'ANNOUNCE_DIRECTOR_ONLY', JSON.stringify(r.data));
+  r = await call(docsApi, '/api/documents?do=create', { method: 'POST', as: 'merch', body: anBody([]) });
+  ok('an announcement needs no recipient or address', r.status === 201, JSON.stringify(r.data));
+  const anId = r.data.id;
+  r = await call(docsApi, `/api/documents?id=${anId}`, { as: 'merch' });
+  ok('...and is shown as one', (r.data.document || r.data).sendMode === 'announce', JSON.stringify((r.data.document || r.data).sendMode));
+  if (anId) await sql`DELETE FROM documents WHERE id = ${anId}`;
+}
+
 console.log(failed === 0 ? '\nALL CHECKS PASSED' : `\n${failed} CHECK(S) FAILED`);
 process.exit(failed === 0 ? 0 : 1);

@@ -14,7 +14,7 @@
  * ctlWhoTitle — which looks like a broken app and is really a half-finished
  * upload. The stamp turns that into a sentence naming the two files.
  */
-window.STRINGS_VERSION = '2026-12-11a';
+window.STRINGS_VERSION = '2026-12-17a';
 
 window.STRINGS = {
   th: {
@@ -1466,6 +1466,11 @@ window.STRINGS = {
     docNextSelf: 'ขั้นต่อไป: รอผู้ลงนามตามลำดับ เมื่อครบแล้วเอกสารจะกลับมาที่คุณเพื่อส่งเอง',
     docNextSecretary: 'ขั้นต่อไป: รอผู้ลงนามตามลำดับ เมื่อครบแล้วเลขานุการจะส่งให้ผู้รับ',
     docOpenIt: 'ดูเอกสาร',
+    docSendAnnounce: 'ออกประกาศ',
+    docSendAnnounceWhy: 'ประกาศไม่มีผู้รับ ไม่ต้องให้เลขานุการตรวจหรือส่ง มีแค่ประธานโครงการลงนาม เมื่อลงนามแล้วเอกสารจะกลับมาที่คุณเพื่อเผยแพร่ แล้วกดยืนยันว่าประกาศแล้ว',
+    docNextAnnounce: 'ขั้นต่อไป: รอประธานโครงการลงนาม เมื่อลงนามแล้วเอกสารจะกลับมาที่คุณเพื่อเผยแพร่',
+    docConfirmAnnounced: 'ยืนยันว่าประกาศแล้ว',
+    errAnnounceDirectorOnly: 'ประกาศมีผู้ลงนามได้คนเดียว คือประธานโครงการ',
     docConfirmSent: 'ยืนยันว่าส่งแล้ว',
     errBadChainEnd: 'ลำดับการลงนามต้องจบที่ผู้ส่งเอกสารเพียงคนเดียว',
     errSenderMustBeYou: 'ถ้าเลือกส่งเอง ผู้ส่งต้องเป็นคุณเอง',
@@ -2608,6 +2613,7 @@ window.ERROR_KEYS = {
   IMAGE_TOO_BIG: 'errImageTooBig',
   NO_DATABASE: 'noDatabase',
   BAD_CHAIN_END: 'errBadChainEnd',
+  ANNOUNCE_DIRECTOR_ONLY: 'errAnnounceDirectorOnly',
   SENDER_MUST_BE_YOU: 'errSenderMustBeYou',
   AUTHOR_MUST_BE_YOU: 'errAuthorMustBeYou',
   BAD_ROLE: 'errBadRole',

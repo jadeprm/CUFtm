@@ -6,7 +6,7 @@
  * first time somebody is in English — see ensureLang. Keys must match the
  * Thai table exactly; test/run.mjs checks both files together.
  */
-window.STRINGS_EN_VERSION = '2026-12-11a';
+window.STRINGS_EN_VERSION = '2026-12-17a';
 window.STRINGS = window.STRINGS || {};
 Object.assign(window.STRINGS, {
   en: {
@@ -1446,6 +1446,11 @@ Object.assign(window.STRINGS, {
     docNextSelf: 'Next: the signers in order. When they are done it comes back to you to send',
     docNextSecretary: 'Next: the signers in order. When they are done the secretary sends it',
     docOpenIt: 'Open the document',
+    docSendAnnounce: 'Announcement',
+    docSendAnnounceWhy: 'An announcement has no recipient: no secretariat check or sending, only the project president signs. Once signed it comes back to you to publish, then you confirm here',
+    docNextAnnounce: 'Next: the project president signs. Then it comes back to you to publish',
+    docConfirmAnnounced: 'Confirm it has been published',
+    errAnnounceDirectorOnly: 'An announcement is signed by the project president only',
     docConfirmSent: 'Confirm it has been sent',
     errBadChainEnd: 'The chain must end with exactly one person sending it',
     errSenderMustBeYou: 'You chose to send it yourself, so the sender must be you',
