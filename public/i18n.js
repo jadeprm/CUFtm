@@ -2036,6 +2036,7 @@ window.STRINGS = {
     driveSweepNow: 'ย้ายเข้า Drive ตอนนี้',
     driveSweeping: 'กำลังย้าย…',
     driveSweepDone: 'ย้ายเอกสารเข้า Drive แล้ว %d ฉบับ · ไฟล์ประกอบการประชุม %p ไฟล์',
+    driveSweepPublished: ' · เปิดสาธารณะแล้ว %n ไฟล์',
     driveSweepLast: 'รอบล่าสุด %t: ย้ายเอกสาร %d ฉบับ · ไฟล์ประชุม %p ไฟล์',
     driveSweepFailed: 'ย้ายไม่สำเร็จ %n รายการ:',
     driveWhyRefused: 'Google Drive ปฏิเสธการอัปโหลด — ลองตัดการเชื่อมต่อแล้วเชื่อมใหม่ หรือตรวจว่าโฟลเดอร์ที่ระบุไว้ยังเขียนได้',

@@ -249,6 +249,14 @@ globalThis.fetch = async (url, init) => {
     driveFolders.set(id, { name: meta.name });
     return new Response(JSON.stringify({ id }), { status: 200 });
   }
+  if (String(url).match(/\/drive\/v3\/files\/[^/]+\/permissions/) && init && init.method === 'POST') {
+    const id = decodeURIComponent(String(url).split('/drive/v3/files/')[1].split('/permissions')[0]);
+    const f = driveFiles.get(id);
+    if (!f) return new Response('{"error":"notFound"}', { status: 404 });
+    f.permissions = f.permissions || [];
+    f.permissions.push(JSON.parse(String(init.body || '{}')));
+    return new Response(JSON.stringify({ id: 'anyoneWithLink' }), { status: 200 });
+  }
   if (String(url).includes('/drive/v3/files/')) {
     const id = String(url).split('/drive/v3/files/')[1].split('?')[0];
     const f = driveFiles.get(id);
@@ -13032,6 +13040,274 @@ head('SEC-10. Bookings, nudges, ordinary agendas, meeting visibility, late repli
   await sql`DELETE FROM user_assistants WHERE principal = 'U10Host'`;
   await sql`DELETE FROM appointments WHERE owner IN ('U10Host', 'U10Booker')`;
   await sql`DELETE FROM booking_requests WHERE host = 'U10Host'`;
+}
+
+head('DRIVE-1. Re-linked Drive token refresh across lambdas, OAuth client precedence, and cache invalidation');
+{
+  const { forgetOrg } = await import('../lib/db.js');
+  const { setStoredDriveToken, archiveFile } = await import('../lib/drive.js');
+  const { seal: sealDrv, startDriveLink: startDrv, finishDriveLink: finishDrv } =
+    await import('../lib/googlecal.js');
+
+  const savedEnv = {
+    GOOGLE_SIGNIN_CLIENT_ID: process.env.GOOGLE_SIGNIN_CLIENT_ID,
+    GOOGLE_SIGNIN_CLIENT_SECRET: process.env.GOOGLE_SIGNIN_CLIENT_SECRET,
+    GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID,
+    GOOGLE_OAUTH_CLIENT_SECRET: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
+    GOOGLE_DRIVE_REFRESH_TOKEN: process.env.GOOGLE_DRIVE_REFRESH_TOKEN,
+    GOOGLE_TOKEN_KEY: process.env.GOOGLE_TOKEN_KEY,
+  };
+  const baseFetch = globalThis.fetch;
+  const tokenCalls = [];
+
+  process.env.GOOGLE_SIGNIN_CLIENT_ID = 'signin-id';
+  process.env.GOOGLE_SIGNIN_CLIENT_SECRET = 'signin-sec';
+  process.env.GOOGLE_OAUTH_CLIENT_ID = 'oauth-id';
+  process.env.GOOGLE_OAUTH_CLIENT_SECRET = 'oauth-sec';
+  process.env.GOOGLE_TOKEN_KEY = 'drive-reg-test-key';
+  delete process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
+
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('oauth2.googleapis.com') && !String(url).includes('/revoke')) {
+      const form = new URLSearchParams(String(init?.body || ''));
+      if (form.get('grant_type') === 'refresh_token') {
+        const cid = form.get('client_id') || '';
+        const sec = form.get('client_secret') || '';
+        const rt = form.get('refresh_token') || '';
+        tokenCalls.push({ cid, sec, rt });
+        if (rt === 'rt-expired-drive') {
+          return new Response(
+            JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }),
+            { status: 400 },
+          );
+        }
+        if (rt === 'rt-signin-client' && !(cid === 'signin-id' && sec === 'signin-sec')) {
+          return new Response('{"error":"invalid_grant"}', { status: 400 });
+        }
+        if (rt === 'rt-oauth-client' && !(cid === 'oauth-id' && sec === 'oauth-sec')) {
+          return new Response('{"error":"unauthorized_client"}', { status: 400 });
+        }
+        return new Response(JSON.stringify({ access_token: 'at-' + rt, expires_in: 3600 }), { status: 200 });
+      }
+    }
+    return baseFetch(url, init);
+  };
+
+  try {
+    // 1. Stale 30-second cache bypass: warm org cache holds expired token, DB gets fresh token,
+    //    drive-sweep must refresh immediately without waiting for ORG_TTL_MS or forgetOrg().
+    await sql`
+      INSERT INTO meta (key, value) VALUES ('drive_refresh', ${sealDrv('rt-expired-drive')})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    forgetOrg();
+    let hr = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+    ok('(drive cache primed with expired token)', hr.status === 200 && hr.data.driveConfigured === true);
+
+    await sql`
+      INSERT INTO meta (key, value) VALUES ('drive_refresh', ${sealDrv('rt-fresh-drive')})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    // Deliberately do NOT call forgetOrg() or setStoredDriveToken(): simulate another Vercel instance.
+    await sql`DELETE FROM documents WHERE id = 'doc_drv_reg'`;
+    await sql`
+      INSERT INTO documents (id, title, created_by, stage, sent_at, finished_at, updated_at)
+      VALUES ('doc_drv_reg', 'DRV1 ทดสอบย้ายอัตโนมัติหลังเชื่อมใหม่', 'Jade_Pres', 'done',
+              '2015-01-01T00:00:00Z'::timestamptz, '2015-01-01T00:00:00Z'::timestamptz, '2015-01-01T00:00:00Z'::timestamptz)`;
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+    await sql`
+      INSERT INTO doc_files (doc_id, kind, bytes, byte_size, pages, sha256)
+      VALUES ('doc_drv_reg', 'original', ${pdfBytes}, ${pdfBytes.length}, 1, 'drvregsha')`;
+
+    tokenCalls.length = 0;
+    const sweepRes = await call(usersApi, '/api/users?do=drive-sweep', { method: 'POST', as: 'admin' });
+    const [docAfter] = await sql`SELECT drive_file_id FROM documents WHERE id = 'doc_drv_reg'`;
+    const [filesLeft] = await sql`SELECT count(*)::int AS n FROM doc_files WHERE doc_id = 'doc_drv_reg'`;
+    ok('drive-sweep picks up fresh DB token bypassing 30s org cache and archives doc',
+      sweepRes.status === 200
+      && sweepRes.data.docs >= 1
+      && !sweepRes.data.failed.some((f) => f.id === 'doc_drv_reg' || f.reason === 'DRIVE_TOKEN_EXPIRED')
+      && Boolean(docAfter?.drive_file_id)
+      && Number(filesLeft?.n) === 0
+      && tokenCalls.some((c) => c.rt === 'rt-fresh-drive')
+      && !tokenCalls.some((c) => c.rt === 'rt-expired-drive'),
+      JSON.stringify({ sweep: sweepRes.data, tokenCalls }));
+
+    // 2. Client ID/secret precedence + fallback:
+    //    (a) button-stored token tries GOOGLE_SIGNIN_CLIENT_* first when both client pairs differ
+    tokenCalls.length = 0;
+    setStoredDriveToken('rt-signin-client');
+    let up = await archiveFile(pdfBytes, { name: 'signin-first.pdf' });
+    ok('button-stored token tries GOOGLE_SIGNIN_CLIENT_* first (matching lib/googlecal.js)',
+      up.ok === true && tokenCalls.length === 1 && tokenCalls[0].cid === 'signin-id',
+      JSON.stringify({ up, tokenCalls }));
+
+    //    (b) button-stored token minted with GOOGLE_OAUTH_CLIENT_* falls back cleanly from signin -> oauth
+    tokenCalls.length = 0;
+    setStoredDriveToken('rt-oauth-client');
+    up = await archiveFile(pdfBytes, { name: 'oauth-fallback.pdf' });
+    ok('button-stored token bound to GOOGLE_OAUTH_CLIENT_* falls back and succeeds',
+      up.ok === true && tokenCalls.length === 2 && tokenCalls[0].cid === 'signin-id' && tokenCalls[1].cid === 'oauth-id',
+      JSON.stringify({ up, tokenCalls }));
+
+    //    (c) manual GOOGLE_DRIVE_REFRESH_TOKEN env pin tries GOOGLE_OAUTH_CLIENT_* first
+    tokenCalls.length = 0;
+    setStoredDriveToken(null);
+    process.env.GOOGLE_DRIVE_REFRESH_TOKEN = 'rt-oauth-client';
+    up = await archiveFile(pdfBytes, { name: 'env-pin-first.pdf' });
+    delete process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
+    ok('manual GOOGLE_DRIVE_REFRESH_TOKEN pin tries GOOGLE_OAUTH_CLIENT_* first',
+      up.ok === true && tokenCalls.length === 1 && tokenCalls[0].cid === 'oauth-id',
+      JSON.stringify({ up, tokenCalls }));
+
+    // 3. setStoredDriveToken clears cached access token and cached folderId when token changes
+    tokenCalls.length = 0;
+    setStoredDriveToken('rt-account-a');
+    const upA = await archiveFile(pdfBytes, { name: 'acct-a.pdf' });
+    setStoredDriveToken('rt-account-b');
+    const upB = await archiveFile(pdfBytes, { name: 'acct-b.pdf' });
+    ok('changing stored Drive token invalidates cached access token immediately',
+      upA.ok && upB.ok
+      && tokenCalls.filter((c) => c.rt === 'rt-account-a').length === 1
+      && tokenCalls.filter((c) => c.rt === 'rt-account-b').length === 1,
+      JSON.stringify({ upA, upB, tokenCalls }));
+
+    // 4. finishDriveLink clears stale drive_last_sweep failure banner from meta
+    await sql`
+      INSERT INTO meta (key, value) VALUES ('drive_last_sweep', '{"at":"2026-12-14T00:00:00Z","docs":0,"failed":[{"reason":"DRIVE_TOKEN_EXPIRED"}]}')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    const linkUrl = await startDrv(sql, 'Jade_Pres', 'https://task.chulafair.com');
+    const linkState = new URL(linkUrl).searchParams.get('state');
+    googleTokenReply = {
+      refresh_token: 'rt-relinked-clean',
+      scope: 'https://www.googleapis.com/auth/drive.file',
+      access_token: 'at-relinked',
+      expires_in: 3600,
+    };
+    const linkDone = await finishDrv(sql, { username: 'Jade_Pres' },
+      { code: 'drv_ok', state: linkState, origin: 'https://task.chulafair.com' });
+    googleTokenReply = null;
+    const [staleSweepAfterLink] = await sql`SELECT value FROM meta WHERE key = 'drive_last_sweep'`;
+    ok('finishDriveLink clears previous drive_last_sweep failure from meta',
+      linkDone.ok === true && !staleSweepAfterLink,
+      JSON.stringify({ linkDone, staleSweepAfterLink }));
+  } finally {
+    globalThis.fetch = baseFetch;
+    googleTokenReply = null;
+    setStoredDriveToken(null);
+    forgetOrg();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await sql`DELETE FROM documents WHERE id = 'doc_drv_reg'`;
+    await sql`DELETE FROM oauth_states`;
+    await sql`DELETE FROM meta WHERE key IN ('drive_refresh', 'drive_linked_at', 'drive_last_sweep')`;
+  }
+}
+
+head('DRIVE-2. Public view-by-link permissions on Drive upload and backfill of existing archived files');
+{
+  const { forgetOrg } = await import('../lib/db.js');
+  const { setStoredDriveToken, archiveFile } = await import('../lib/drive.js');
+  const { seal: sealPub } = await import('../lib/googlecal.js');
+
+  const savedEnv = {
+    GOOGLE_SIGNIN_CLIENT_ID: process.env.GOOGLE_SIGNIN_CLIENT_ID,
+    GOOGLE_SIGNIN_CLIENT_SECRET: process.env.GOOGLE_SIGNIN_CLIENT_SECRET,
+    GOOGLE_OAUTH_CLIENT_ID: process.env.GOOGLE_OAUTH_CLIENT_ID,
+    GOOGLE_OAUTH_CLIENT_SECRET: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
+    GOOGLE_DRIVE_REFRESH_TOKEN: process.env.GOOGLE_DRIVE_REFRESH_TOKEN,
+    GOOGLE_TOKEN_KEY: process.env.GOOGLE_TOKEN_KEY,
+  };
+
+  process.env.GOOGLE_SIGNIN_CLIENT_ID = 'pub-signin-id';
+  process.env.GOOGLE_SIGNIN_CLIENT_SECRET = 'pub-signin-sec';
+  process.env.GOOGLE_TOKEN_KEY = 'drive-pub-test-key';
+  delete process.env.GOOGLE_DRIVE_REFRESH_TOKEN;
+  delete process.env.GOOGLE_OAUTH_CLIENT_ID;
+  delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+
+  try {
+    await sql`
+      INSERT INTO meta (key, value) VALUES ('drive_refresh', ${sealPub('rt-pub-test')})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    forgetOrg();
+    setStoredDriveToken('rt-pub-test');
+
+    // 1. Newly uploaded file grants anyone/reader permission automatically
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+    const uploaded = await archiveFile(pdfBytes, { name: 'public-new.pdf' });
+    const uploadedFile = driveFiles.get(uploaded.id);
+    ok('newly uploaded Drive file receives anyone/reader public permission',
+      uploaded.ok === true
+      && uploaded.public === true
+      && (uploadedFile?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader'),
+      JSON.stringify({ uploaded, permissions: uploadedFile?.permissions }));
+
+    // 2. Existing archived doc and meeting file with drive_public = FALSE are reported in health
+    //    and made public in bulk by drive-sweep
+    driveFiles.set('drv_old_doc', { name: 'old-doc.pdf', size: 123 });
+    driveFiles.set('drv_old_paper', { name: 'old-paper.pdf', size: 456 });
+    await sql`DELETE FROM documents WHERE id IN ('doc_drv_old', 'doc_drv_lazy')`;
+    await sql`DELETE FROM meetings WHERE id = 'mtg_drv_pub'`;
+
+    await sql`
+      INSERT INTO documents (id, title, created_by, stage, sent_at, archived_at, drive_file_id, drive_url, drive_public)
+      VALUES ('doc_drv_old', 'DRV2 เอกสารเดิมใน Drive', 'Jade_Pres', 'sent', now(), now(),
+              'drv_old_doc', 'https://drive.google.com/file/d/drv_old_doc/view', false)`;
+    await sql`
+      INSERT INTO meetings (id, title, meets_on, created_by)
+      VALUES ('mtg_drv_pub', 'DRV2 ประชุม', '2026-12-20', 'Jade_Pres')`;
+    await sql`
+      INSERT INTO meeting_files (id, meeting_id, name, added_by, drive_file_id, drive_url, drive_public)
+      VALUES ('mf_drv_old', 'mtg_drv_pub', 'old-paper.pdf', 'Jade_Pres',
+              'drv_old_paper', 'https://drive.google.com/file/d/drv_old_paper/view', false)`;
+
+    const healthBefore = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+    ok('health reports unpublished existing Drive files in driveNotPublic',
+      healthBefore.status === 200 && Number(healthBefore.data.driveNotPublic) >= 2,
+      JSON.stringify({ driveNotPublic: healthBefore.data.driveNotPublic }));
+
+    const sweep = await call(usersApi, '/api/users?do=drive-sweep', { method: 'POST', as: 'admin' });
+    const [oldDocAfter] = await sql`SELECT drive_public FROM documents WHERE id = 'doc_drv_old'`;
+    const [oldPaperAfter] = await sql`SELECT drive_public FROM meeting_files WHERE id = 'mf_drv_old'`;
+    const healthAfter = await call(usersApi, '/api/users?do=health', { as: 'admin' });
+    ok('drive-sweep backfills public permission onto existing Drive files and clears driveNotPublic',
+      sweep.status === 200
+      && sweep.data.published >= 2
+      && oldDocAfter?.drive_public === true
+      && oldPaperAfter?.drive_public === true
+      && (driveFiles.get('drv_old_doc')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader')
+      && (driveFiles.get('drv_old_paper')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader')
+      && Number(healthAfter.data.driveNotPublic) === 0,
+      JSON.stringify({ sweep: sweep.data, oldDocAfter, oldPaperAfter, afterNotPub: healthAfter.data.driveNotPublic }));
+
+    // 3. Opening an un-published archived doc lazily makes it public
+    driveFiles.set('drv_lazy_doc', { name: 'lazy-doc.pdf', size: 111 });
+    await sql`
+      INSERT INTO documents (id, title, created_by, stage, sent_at, archived_at, drive_file_id, drive_url, drive_public)
+      VALUES ('doc_drv_lazy', 'DRV2 เอกสารเปิดอ่านแล้วแชร์อัตโนมัติ', 'Jade_Pres', 'sent', now(), now(),
+              'drv_lazy_doc', 'https://drive.google.com/file/d/drv_lazy_doc/view', false)`;
+    const opened = await call(docsApi, '/api/documents?id=doc_drv_lazy', { as: 'admin' });
+    const [lazyAfter] = await sql`SELECT drive_public FROM documents WHERE id = 'doc_drv_lazy'`;
+    ok('opening an archived doc with drive_public = false lazily shares it publicly',
+      opened.status === 200
+      && lazyAfter?.drive_public === true
+      && (driveFiles.get('drv_lazy_doc')?.permissions || []).some((p) => p.type === 'anyone' && p.role === 'reader'),
+      JSON.stringify({ status: opened.status, lazyAfter, perms: driveFiles.get('drv_lazy_doc')?.permissions }));
+  } finally {
+    driveFiles.delete('drv_old_doc');
+    driveFiles.delete('drv_old_paper');
+    driveFiles.delete('drv_lazy_doc');
+    setStoredDriveToken(null);
+    forgetOrg();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await sql`DELETE FROM documents WHERE id IN ('doc_drv_old', 'doc_drv_lazy')`;
+    await sql`DELETE FROM meetings WHERE id = 'mtg_drv_pub'`;
+    await sql`DELETE FROM meta WHERE key IN ('drive_refresh', 'drive_linked_at', 'drive_last_sweep')`;
+  }
 }
 
 head('147. ประกาศ: only the ประธานโครงการ signs, nobody receives it');

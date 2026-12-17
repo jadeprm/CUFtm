@@ -1,4 +1,4 @@
-import { getSql, json, noDatabase, hasDatabase, requestUrl } from '../lib/db.js';
+import { getSql, json, noDatabase, hasDatabase, requestUrl, forgetOrg, refreshDriveToken } from '../lib/db.js';
 import {
   googleConfigured, originOf, startLink, finishLink, startDriveLink, finishDriveLink,
 } from '../lib/googlecal.js';
@@ -152,6 +152,10 @@ async function handler(request) {
     const done = forDrive
       ? await finishDriveLink(sql, user, { code: url.searchParams.get('code'), state, origin })
       : await finishLink(sql, user, { code: url.searchParams.get('code'), state, origin });
+    if (forDrive && done.ok) {
+      forgetOrg();
+      await refreshDriveToken(sql);
+    }
     return go(page + (done.ok ? 'ok' : encodeURIComponent(done.error)));
   }
 

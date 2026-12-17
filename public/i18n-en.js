@@ -2013,6 +2013,7 @@ Object.assign(window.STRINGS, {
     driveSweepNow: 'Move to Drive now',
     driveSweeping: 'Moving…',
     driveSweepDone: 'Moved %d documents and %p meeting files to Drive',
+    driveSweepPublished: ' · %n set to public view',
     driveSweepLast: 'Last run %t: %d documents · %p meeting files moved',
     driveSweepFailed: '%n could not be moved:',
     driveWhyRefused: 'Google Drive refused the upload — try disconnecting and connecting again, or check the pinned folder is still writable',

@@ -12329,7 +12329,7 @@
           lines.push(h('div', { style: 'color:var(--danger)', text: '⚠ ' + t('driveSweepFailed')
             .replace('%n', String(sw.failed.length)) + ' ' + driveReasonText(sw.failed[0]) }));
         }
-        if ((d.driveMaySweep || d.driveMayConnect) && ((d.docsWaitingToArchive || 0) + (d.papersHere || 0) + (d.docsNotYetPurged || 0) > 0)) {
+        if ((d.driveMaySweep || d.driveMayConnect) && ((d.docsWaitingToArchive || 0) + (d.papersHere || 0) + (d.docsNotYetPurged || 0) + (d.driveNotPublic || 0) > 0)) {
           var sweepBtn = h('button', {
             class: 'btn sm', text: t('driveSweepNow'),
             onclick: function (e) {
@@ -12340,6 +12340,7 @@
                 .then(function (r) {
                   say(r.failed && r.failed.length ? 'err' : 'ok', t('driveSweepDone')
                     .replace('%d', String(r.docs || 0)).replace('%p', String(r.papers || 0)) +
+                    (r.published ? t('driveSweepPublished').replace('%n', String(r.published)) : '') +
                     (r.failed && r.failed.length ? ' — ' + t('driveSweepFailed').replace('%n', String(r.failed.length)) +
                       ' ' + driveReasonText(r.failed[0]) : ''));
                   renderPage();

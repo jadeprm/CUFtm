@@ -1,4 +1,4 @@
-import { getSql, json, noDatabase, hasDatabase, requestUrl, forgetOrg } from '../lib/db.js';
+import { getSql, json, noDatabase, hasDatabase, requestUrl, forgetOrg, refreshDriveToken } from '../lib/db.js';
 import {
   currentUser, canManageAccounts, cannotActOn, ACCESS, newToken,
   departmentsByUser, departmentsOf, setDepartments, normaliseAccess, ACCESS_ORDER,
@@ -13,7 +13,7 @@ import {
 } from '../lib/circles.js';
 import { renameUser, USERNAME_SHAPE, usernameRetired, retireUsername } from '../lib/rename.js';
 import { unlinkDrive } from '../lib/googlecal.js';
-import { driveStatus } from '../lib/drive.js';
+import { driveStatus, setStoredDriveToken } from '../lib/drive.js';
 import { archiveGraceDays, sweepToDrive } from '../lib/docarchive.js';
 import { oversight, setOversight } from '../lib/ordinary.js';
 import {
@@ -576,6 +576,7 @@ async function handler(request) {
      * never happens and the database grows forever — which is invisible until
      * a storage bill arrives, so it is stated here instead.
      */
+    await refreshDriveToken(sql);
     const drive = driveStatus();
     const [pdf] = await sql`
       SELECT coalesce(sum(byte_size), 0)::bigint AS bytes,
@@ -596,6 +597,7 @@ async function handler(request) {
       SELECT coalesce(sum(byte_size) FILTER (WHERE bytes IS NOT NULL), 0)::bigint AS bytes,
              count(*) FILTER (WHERE bytes IS NOT NULL)::int AS here,
              count(*) FILTER (WHERE drive_url IS NOT NULL)::int AS "inDrive",
+             count(*) FILTER (WHERE drive_file_id IS NOT NULL AND drive_public = FALSE)::int AS "notYetPublic",
              count(*) FILTER (WHERE link_url <> '')::int AS links
       FROM meeting_files`;
 
@@ -605,7 +607,8 @@ async function handler(request) {
              count(*) FILTER (WHERE drive_file_id IS NOT NULL)::int AS archived,
              count(*) FILTER (WHERE drive_file_id IS NOT NULL
                                 AND EXISTS (SELECT 1 FROM doc_files f
-                                            WHERE f.doc_id = documents.id))::int AS notYetPurged
+                                            WHERE f.doc_id = documents.id))::int AS notYetPurged,
+             count(*) FILTER (WHERE drive_file_id IS NOT NULL AND drive_public = FALSE)::int AS "notYetPublic"
       FROM documents`;
 
     const [driveSweep] = await sql`SELECT value FROM meta WHERE key = 'drive_last_sweep'`;
@@ -639,6 +642,7 @@ async function handler(request) {
       docsWaitingToArchive: Number(flow?.waiting || 0),
       docsArchived: Number(flow?.archived || 0),
       docsNotYetPurged: Number(flow?.notYetPurged || 0),
+      driveNotPublic: Number(flow?.notYetPublic || 0) + Number(papers?.notYetPublic || 0),
       lineCharged: charges,
       lineDigestOptIn: optedIn,
       lineQuota: Number(process.env.LINE_MONTHLY_QUOTA || 300),
@@ -1578,6 +1582,7 @@ async function handler(request) {
    */
   if (request.method === 'POST' && action === 'drive-sweep') {
     if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
+    await refreshDriveToken(sql);
     if (!driveStatus().configured) return json({ error: 'DRIVE_NOT_CONFIGURED' }, 409);
     const { documents, meetingFiles, ...out } = await sweepToDrive(sql, { budgetMs: 20_000 });
     return json({ ok: true, ...out });
@@ -1587,6 +1592,7 @@ async function handler(request) {
     if (!canManageAccounts(me)) return json({ error: 'EDITORS_CANNOT_MANAGE_ACCOUNTS' }, 403);
     if (me.access !== ACCESS.ADMIN) return json({ error: 'ONLY_ADMIN_LINKS_DRIVE' }, 403);
     await unlinkDrive(sql);
+    setStoredDriveToken(null);
     forgetOrg();
     return json({ ok: true });
   }
